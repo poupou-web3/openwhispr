@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { TINY_ASR_LANGUAGES } from "../../models/ModelRegistry";
+import { useSettingsStore } from "../../stores/settingsStore";
 import { Button } from "../ui/button";
 
 type TinyStatus = {
@@ -18,6 +19,19 @@ export function TinyASRPicker() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
 
+  const choose = (language: string) => {
+    if (language) {
+      localStorage.setItem("tinyASRLanguage", language);
+      useSettingsStore.getState().setCloudTranscriptionForAllScopes({ useLocalWhisper: true });
+      void manage("prewarm", language);
+    } else {
+      localStorage.removeItem("tinyASRLanguage");
+      void manage("unload", "fr");
+    }
+    setSelected(language);
+    window.dispatchEvent(new Event("tinyasr-selection-changed"));
+  };
+
   async function manage(
     action: "status" | "install" | "remove" | "prewarm" | "unload",
     language = "fr"
@@ -28,6 +42,14 @@ export function TinyASRPicker() {
       const result = await window.electronAPI.tinyASRManage(action, language);
       if (result && "remainingMB" in result) {
         setStatus(result);
+        if (action === "install" && (!selected || language === "auto")) {
+          const next = result.autoReady && language === "auto" ? "auto" : language;
+          localStorage.setItem("tinyASRLanguage", next);
+          useSettingsStore.getState().setCloudTranscriptionForAllScopes({ useLocalWhisper: true });
+          setSelected(next);
+          window.dispatchEvent(new Event("tinyasr-selection-changed"));
+          void window.electronAPI.tinyASRManage("prewarm", next).catch(() => {});
+        }
       }
     } catch {
       setError(true);
@@ -38,20 +60,23 @@ export function TinyASRPicker() {
 
   useEffect(() => {
     void manage("status");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const sync = () => setSelected(localStorage.getItem("tinyASRLanguage") || "");
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === "tinyASRLanguage") sync();
+    };
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("tinyasr-selection-changed", sync);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("tinyasr-selection-changed", sync);
+    };
   }, []);
 
   if (!status && !selected) return null;
-
-  const choose = (language: string) => {
-    if (language) {
-      localStorage.setItem("tinyASRLanguage", language);
-      void manage("prewarm", language);
-    } else {
-      localStorage.removeItem("tinyASRLanguage");
-      void manage("unload", "fr");
-    }
-    setSelected(language);
-  };
 
   const togglePersonalVocab = () => {
     const next = !usePersonalVocab;
@@ -68,7 +93,14 @@ export function TinyASRPicker() {
     <section className="space-y-3 rounded-lg border border-default p-3 text-sm">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h3 className="font-medium">TinyASR · offline shortcut dictation</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-medium">TinyASR · offline shortcut dictation</h3>
+            {selected && (
+              <span className="rounded-full bg-brand-solid/10 px-2 py-0.5 text-[11px] font-medium text-brand-solid">
+                Active · {selected === "auto" ? "Auto (TinyLID)" : selected.toUpperCase()}
+              </span>
+            )}
+          </div>
           <p className="text-xs text-secondary">
             Runs locally in a resident helper with zero network requests during dictation. Raw audio
             stays in memory only, history is disabled, and clipboard contents are preserved on

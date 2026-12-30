@@ -36,6 +36,7 @@ import { UPGRADE_PROMPT_TARGET } from "../helpers/settingsTargets.js";
 import { needsSttConfigBeforeStart } from "../helpers/sttConfigPolicy";
 import { FOURIER_PREFERENCE_PREFIX } from "../helpers/fourierPilotSelection";
 import { holdsAudioUntilConnected, isByokAssemblyAiStream } from "../helpers/transcriptionFallback";
+import { reconcileInstalledLocalEngine } from "../helpers/localEngineFallback";
 import {
   effectiveLocalHistoryEnabled,
   isAgentAllowed,
@@ -407,10 +408,41 @@ export const useAudioRecording = (toast, options = {}) => {
         // microphone; AudioManager confirms the same value once recording.
         setIsAssistantVoice(voiceAgentRequested);
         if (!(await attempt.admission) || !current()) return false;
-        const tiny = manager.tinyLanguage?.();
+        let tiny = manager.tinyLanguage?.();
         if (tiny && (getManagedTranscriptionResolution() || voiceAgentRequested || translationRequested)) {
           toast({ title: "TinyASR only supports personal, untranslated dictation.", variant: "default" });
           return false;
+        }
+        if (
+          !tiny &&
+          getSettings().useLocalWhisper &&
+          !getManagedTranscriptionResolution() &&
+          !voiceAgentRequested &&
+          !translationRequested
+        ) {
+          const resolved = await reconcileInstalledLocalEngine().catch(() => ({ kind: "ready" }));
+          if (!current()) return false;
+          if (resolved.kind === "tinyasr") {
+            tiny = resolved.language;
+          } else if (resolved.kind === "none") {
+            dictationErrorGenerationRef.current += 1;
+            toast({
+              title: t("hooks.audioRecording.transcriptionFailed", {
+                defaultValue: "No local speech model downloaded",
+              }),
+              description:
+                "Download Telegram TinyASR (~34 MB) or another local model in Settings → Speech-to-Text.",
+              variant: "destructive",
+              presentation: "dictation-error",
+              actions: [
+                {
+                  label: t("common.openSettings", { defaultValue: "Open Settings" }),
+                  onClick: () => void window.electronAPI?.openSettingsSection?.("speechToText"),
+                },
+              ],
+            });
+            return false;
+          }
         }
         const refresh = tiny ? null : refreshEnterpriseIdentityForUse();
         if (refresh) {
@@ -1731,6 +1763,9 @@ export const useAudioRecording = (toast, options = {}) => {
       if (tiny) {
         void window.electronAPI?.tinyASRManage?.("prewarm", tiny).catch(() => {});
         return;
+      }
+      if (getSettings().useLocalWhisper && !getManagedTranscriptionResolution()) {
+        void reconcileInstalledLocalEngine().catch(() => {});
       }
       loadSttConfig(manager).then((installed) => {
         // A warm redials the stream, so it is skipped while a dictation runs or

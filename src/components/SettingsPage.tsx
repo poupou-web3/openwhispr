@@ -352,6 +352,11 @@ function TranscriptionSection({
 
   const handleLocalModelSelect = useCallback(
     (modelId: string, providerId?: string) => {
+      if (typeof localStorage !== "undefined" && localStorage.getItem("tinyASRLanguage")) {
+        localStorage.removeItem("tinyASRLanguage");
+        window.dispatchEvent(new Event("tinyasr-selection-changed"));
+        void window.electronAPI?.tinyASRManage?.("unload", "fr")?.catch(() => {});
+      }
       const provider = providerId ?? localTranscriptionProvider;
       if (provider === "nvidia") {
         setParakeetModel(modelId);
