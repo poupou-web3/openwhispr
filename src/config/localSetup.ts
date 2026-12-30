@@ -10,7 +10,6 @@ import type {
 } from "../types/electron";
 import {
   allowedLocalModelIds,
-  isAgentAllowed,
   isLocalModelAllowedByPolicy,
   isModeAllowedByPolicy,
 } from "../stores/policyRules";
@@ -24,6 +23,8 @@ import languageRegistry from "./languageRegistry.json" with { type: "json" };
 import localSetupTableData from "../models/localSetupTable.json" with { type: "json" };
 
 export type LocalSetupRowId = "dictation" | "cleanup" | "assistant";
+export type TinyASRLanguage = "fr" | "en" | "es";
+export const TINY_ASR_ONBOARDING_BYTES = 34_200_000;
 export type LocalSetupLabel = "fast" | "slower" | "unavailable";
 export type MachineType =
   | "pc-under-16"
@@ -62,7 +63,8 @@ export interface LocalSetupPlan {
   profile: ComputerProfile;
   languages: string[]; // base codes the pick was made for
   languageTags: string[]; // the same languages to name on screen; Chinese keeps its script
-  rows: LocalSetupRow[]; // policy-hidden rows are absent; order dictation, cleanup, assistant
+  rows: LocalSetupRow[]; // policy-hidden rows are absent; order dictation, cleanup
+  dictationOptions: LocalSetupRow[]; // selectable local dictation options (TinyASR, Cohere, Ribbon 1, fallback)
   graphicsPack: LocalSetupDownload | null;
   /** How the switches start before the user or the space fit touches them. */
   startingSwitches: LocalSetupSwitches;
@@ -277,6 +279,25 @@ function speechDownload(modelId: string): { download: LocalSetupDownload; info: 
   };
 }
 
+export function defaultTinyASRLanguage(languages: string[]): TinyASRLanguage {
+  const normalized = normalizeLanguages(languages);
+  if (normalized.includes("fr")) return "fr";
+  if (normalized.includes("es")) return "es";
+  return "en";
+}
+
+export function buildTinyASRRow(language: TinyASRLanguage): LocalSetupRow {
+  return {
+    id: "dictation",
+    modelId: `tinyasr-${language}`,
+    modelName: "Telegram TinyASR",
+    providerIcon: "local",
+    download: { kind: "tinyasr", id: language, bytes: TINY_ASR_ONBOARDING_BYTES },
+    label: "fast",
+    line: null,
+  };
+}
+
 function speechRowBase(modelId: string): Omit<LocalSetupRow, "label" | "line"> {
   const { download, info } = speechDownload(modelId);
   return {
@@ -404,6 +425,7 @@ export function buildLocalSetupPlan(input: {
   );
 
   const rows: LocalSetupRow[] = [];
+  let dictationOptions: LocalSetupRow[] = [];
   if (isModeAllowedByPolicy(policy, "transcription", "local")) {
     const { modelId } = pickDictationModel(languages, profile);
     const tablePickApproved = isLocalModelAllowedByPolicy(policy, "transcription", modelId);
@@ -411,26 +433,50 @@ export function buildLocalSetupPlan(input: {
     const organizationModelId =
       requiredSpeechModelId ??
       (tablePickApproved ? undefined : firstApprovedSpeechModel(policy, profile, languages));
-    rows.push(
-      organizationModelId || tablePickApproved
-        ? dictationRow(profile, machine, languages, organizationModelId)
-        : // Offering the table's pick would only end in the policy refusing its download.
-          {
-            ...speechRowBase(modelId),
-            label: "unavailable",
-            reason: "organization",
-            line: { key: "organizationModelsUnrunnable" },
-          }
-    );
+    if (organizationModelId) {
+      const orgRow = dictationRow(profile, machine, languages, organizationModelId);
+      rows.push(orgRow);
+      dictationOptions = [orgRow];
+    } else if (tablePickApproved) {
+      const candidateIds = ["cohere-transcribe-2.0-nano", "openwhispr-ribbon-1"];
+      if (isAppleChipMac(profile)) {
+        dictationOptions.push(buildTinyASRRow(defaultTinyASRLanguage(languages)));
+      }
+      for (const candidateId of candidateIds) {
+        if (
+          speechInfo(candidateId) &&
+          isSpeechModelSupportedOnProfile(candidateId, profile) &&
+          isLocalModelAllowedByPolicy(policy, "transcription", candidateId)
+        ) {
+          dictationOptions.push({
+            ...speechRowBase(candidateId),
+            label: "fast",
+            line: null,
+          });
+        }
+      }
+      const fallbackRow = dictationRow(profile, machine, languages);
+      if (!dictationOptions.some((option) => option.modelId === fallbackRow.modelId)) {
+        dictationOptions.push(fallbackRow);
+      }
+      rows.push(dictationOptions[0]);
+    } else {
+      // Offering the table's pick would only end in the policy refusing its download.
+      const blockedRow: LocalSetupRow = {
+        ...speechRowBase(modelId),
+        label: "unavailable",
+        reason: "organization",
+        line: { key: "organizationModelsUnrunnable" },
+      };
+      rows.push(blockedRow);
+      dictationOptions = [blockedRow];
+    }
   }
   const localTextAllowed = isModeAllowedByPolicy(policy, "llm", "local");
   const textModelApproved = (id: "cleanup" | "assistant"): boolean =>
     isLocalModelAllowedByPolicy(policy, "llm", table.models[id]);
-  if (localTextAllowed) {
-    if (textModelApproved("cleanup")) rows.push(textRow("cleanup", profile, machine));
-    if (isAgentAllowed(policy) && textModelApproved("assistant")) {
-      rows.push(textRow("assistant", profile, machine));
-    }
+  if (localTextAllowed && textModelApproved("cleanup")) {
+    rows.push(textRow("cleanup", profile, machine));
   }
 
   const packBytes = table.graphicsPackBytes[`${profile.platform}-${profile.arch}`];
@@ -444,19 +490,23 @@ export function buildLocalSetupPlan(input: {
   );
   const organizationRunsText = !localTextAllowed && cloudAllowed;
 
+  const validateRow = (row: LocalSetupRow): LocalSetupRow => {
+    if (row.download.kind === "tinyasr") return row;
+    const offered = row.id === "dictation" ? speechInfo(row.modelId) : textModelInfo(row.modelId);
+    return offered || row.label === "unavailable"
+      ? row
+      : { ...row, label: "unavailable", reason: "catalog", line: null };
+  };
+
   return {
     machineType,
     profile,
     languages,
     languageTags,
-    rows: rows.map((row): LocalSetupRow => {
-      const offered = row.id === "dictation" ? speechInfo(row.modelId) : textModelInfo(row.modelId);
-      return offered || row.label === "unavailable"
-        ? row
-        : { ...row, label: "unavailable", reason: "catalog", line: null };
-    }),
+    rows: rows.map(validateRow),
+    dictationOptions: dictationOptions.map(validateRow),
     graphicsPack,
-    startingSwitches: { cleanup: machine.cleanup.startsOn !== false, assistant: true },
+    startingSwitches: { cleanup: false, assistant: false },
     organizationRunsText,
     cloudAllowed,
   };
@@ -595,12 +645,14 @@ export function fitLocalSetupToSpace(
 }
 
 function registrySize(download: LocalSetupDownload): string {
+  if (download.kind === "tinyasr") return "";
   if (download.kind === "llm") return textModelInfo(download.id)?.model.size ?? "";
   return speechInfo(download.id)?.size ?? "";
 }
 
 /** The size Settings shows for the row's model, or the combined size with the pack folded in. */
 export function rowSizeLabel(row: LocalSetupRow, pack: LocalSetupDownload | null): string {
+  if (row.download.kind === "tinyasr" && !pack) return "~34 MB";
   if (pack) return formatBytes(row.download.bytes + pack.bytes, 1);
   return spaceSizeUnit(registrySize(row.download)) || formatBytes(row.download.bytes, 1);
 }

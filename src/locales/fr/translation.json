@@ -727,8 +727,13 @@
         },
         "description": {
           "dictation": "Transforme votre voix en texte dans n’importe quelle app",
+          "tinyasr": "Dictée hors ligne ultra-légère (~34 Mo par langue)",
+          "cohere": "Dictée multilingue compacte (14 langues)",
           "cleanup": "Supprime les mots de remplissage et corrige la grammaire",
           "assistant": "Répond à vos questions et agit selon vos demandes"
+        },
+        "dictationChooser": {
+          "heading": "Choisir le modèle de dictée"
         },
         "badge": {
           "optional": "Facultatif",

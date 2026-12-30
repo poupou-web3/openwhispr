@@ -4,7 +4,10 @@ const test = require("node:test");
 const registry = require("../../src/models/modelRegistryData.json");
 const table = require("../../src/models/localSetupTable.json");
 
-const load = () => import("../../src/components/onboarding/localSetupDownloadState.ts");
+const load = () =>
+  import("../../src/components/onboarding/localSetupDownloadState.ts").then((m) =>
+    m.createLocalSetupDownloadState ? m : m.default
+  );
 
 const textBytes = (id) =>
   registry.localProviders.flatMap((p) => p.models).find((m) => m.id === id).sizeBytes;
@@ -262,7 +265,9 @@ test("percent is weighted by bytes across a row's items", async () => {
 });
 
 test("local-setup downloads stay identifiable a short while after they end", async () => {
-  const m = await import("../../src/components/onboarding/localSetupDownloadClaims.ts");
+  const m = await import("../../src/components/onboarding/localSetupDownloadClaims.ts").then(
+    (mod) => (mod.claimLocalSetupDownload ? mod : mod.default)
+  );
   const item = { kind: "parakeet", id: "test-model" };
   assert.equal(m.isLocalSetupDownload("parakeet", "test-model"), false);
 

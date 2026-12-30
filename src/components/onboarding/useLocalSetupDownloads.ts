@@ -72,15 +72,24 @@ type ModelDownloader = Pick<
   ReturnType<typeof useModelDownload>,
   "downloadModel" | "cancelDownload" | "downloads" | "downloadErrors"
 >;
-type Downloaders = Record<Exclude<LocalSetupDownload["kind"], "llamaVulkan">, ModelDownloader>;
+type Downloaders = Record<
+  Exclude<LocalSetupDownload["kind"], "llamaVulkan" | "tinyasr">,
+  ModelDownloader
+>;
 
 /** Keys (localSetupItemKey) of every model, and the graphics pack, already on disk. */
 export async function readLocalSetupInventory(packId: string | undefined): Promise<string[]> {
-  const [{ whisper, parakeet, llm }, pack] = await Promise.all([
+  const [{ whisper, parakeet, llm }, pack, tinyStatus] = await Promise.all([
     readLocalModelInventory(),
     packId ? window.electronAPI?.getLlamaVulkanStatus?.().catch(() => undefined) : undefined,
+    window.electronAPI?.tinyASRManage?.("status", "fr").catch(() => undefined),
   ]);
   const keys: string[] = [];
+  for (const lang of ["fr", "en", "es"] as const) {
+    if (tinyStatus?.remainingMB && (tinyStatus.remainingMB[lang] ?? 1) === 0) {
+      keys.push(localSetupItemKey({ kind: "tinyasr", id: lang }));
+    }
+  }
   for (const model of whisper ?? []) {
     if (model.downloaded) keys.push(localSetupItemKey({ kind: "whisper", id: model.model }));
   }
@@ -111,6 +120,12 @@ async function downloadItem(item: LocalSetupDownload, downloaders: Downloaders):
     if (!result?.cancelled) warnPackFailed(result?.error);
     return false;
   }
+  if (item.kind === "tinyasr") {
+    const result = await window.electronAPI?.tinyASRManage?.("install", item.id);
+    return Boolean(
+      result && (result.ok === true || (result.remainingMB && (result.remainingMB[item.id] ?? 1) === 0))
+    );
+  }
   return downloaders[item.kind].downloadModel(item.id);
 }
 
@@ -129,6 +144,12 @@ export async function downloadInBackground(
     warnPackFailed(result?.error);
     recordPendingGraphicsPackFailure();
     return false;
+  }
+  if (item.kind === "tinyasr") {
+    const result = await api?.tinyASRManage?.("install", item.id);
+    return Boolean(
+      result && (result.ok === true || (result.remainingMB && (result.remainingMB[item.id] ?? 1) === 0))
+    );
   }
   const result =
     item.kind === "whisper"
@@ -152,7 +173,7 @@ async function finishInBackground(
 ): Promise<void> {
   for (const { item, result } of steps) {
     const ok = await (result ?? downloadInBackground(item)).catch(() => false);
-    if (ok && item.kind !== "llamaVulkan") onModelReady(item);
+    if (ok && item.kind !== "llamaVulkan" && item.kind !== "tinyasr") onModelReady(item);
     // The transfer already in flight at Proceed reports here; the rest count themselves.
     if (result && item.kind === "llamaVulkan") {
       if (ok) forgetPendingGraphicsPack();
@@ -245,7 +266,7 @@ export function useLocalSetupDownloads(
       if (unsettledRunRef.current === running.run) releaseLocalSetupDownload(running.item);
       if (running.item.kind === "llamaVulkan") {
         void window.electronAPI?.cancelLlamaVulkanDownload?.();
-      } else {
+      } else if (running.item.kind !== "tinyasr") {
         void downloadersRef.current[running.item.kind].cancelDownload(running.item.id);
       }
     };
@@ -273,7 +294,7 @@ export function useLocalSetupDownloads(
         releaseLocalSetupDownload(item);
         return;
       }
-      if (ok || item.kind === "llamaVulkan") {
+      if (ok || item.kind === "llamaVulkan" || item.kind === "tinyasr") {
         releaseLocalSetupDownload(item);
         runningRef.current = null;
         dispatch({ type: ok ? "complete" : "fail", run });
@@ -288,7 +309,7 @@ export function useLocalSetupDownloads(
 
   // Progress for a model comes from its useModelDownload instance.
   const modelStatus =
-    current && current.kind !== "llamaVulkan"
+    current && current.kind !== "llamaVulkan" && current.kind !== "tinyasr"
       ? { whisper, parakeet, llm }[current.kind].downloads[current.id]
       : undefined;
   const phase = modelStatus?.phase;
@@ -353,7 +374,9 @@ export function useLocalSetupDownloads(
           status: rowStatus(state, rowId),
           percent: rowPercent(state, rowId),
           error:
-            failed && failed.kind !== "llamaVulkan" ? errors[failed.kind][failed.id] : undefined,
+            failed && failed.kind !== "llamaVulkan" && failed.kind !== "tinyasr"
+              ? errors[failed.kind][failed.id]
+              : undefined,
         };
         continue;
       }

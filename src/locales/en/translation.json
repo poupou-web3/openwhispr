@@ -727,8 +727,13 @@
         },
         "description": {
           "dictation": "Turns your voice into text in any app",
+          "tinyasr": "Fast offline dictation (~34 MB per language pack)",
+          "cohere": "Compact multilingual dictation (14 languages)",
           "cleanup": "Removes filler words and fixes grammar",
           "assistant": "Answers questions and acts on your requests"
+        },
+        "dictationChooser": {
+          "heading": "Choose dictation model"
         },
         "badge": {
           "optional": "Optional",

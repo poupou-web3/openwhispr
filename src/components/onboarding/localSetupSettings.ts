@@ -66,6 +66,13 @@ function writeScopes(scopes: InferenceScope[], modelId: string | null): void {
 
 function writeDictation(row: LocalSetupRow): void {
   const s = useSettingsStore.getState();
+  if (row.download.kind === "tinyasr") {
+    localStorage.setItem("tinyASRLanguage", row.download.id);
+    void window.electronAPI?.tinyASRManage?.("prewarm", row.download.id);
+    s.setCloudTranscriptionForAllScopes({ useLocalWhisper: true });
+    return;
+  }
+  localStorage.removeItem("tinyASRLanguage");
   if (row.download.kind === "whisper") {
     s.setLocalTranscriptionProvider("whisper");
     s.setWhisperModel(row.modelId);

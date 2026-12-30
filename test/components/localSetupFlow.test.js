@@ -3,7 +3,10 @@ const assert = require("node:assert/strict");
 
 // How OnboardingFlow wires the local setup step: what it builds the plan from,
 // and what its Proceed does.
-const load = () => import("../../src/components/onboarding/localSetupFlow.ts");
+const load = () =>
+  import("../../src/components/onboarding/localSetupFlow.ts").then((m) =>
+    m.planLocalSetup ? m : m.default
+  );
 
 const mac = (o) => ({
   platform: "darwin",

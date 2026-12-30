@@ -2,7 +2,10 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const test = require("node:test");
 
-const load = () => import("../../src/components/onboarding/flow.ts");
+const load = () =>
+  import("../../src/components/onboarding/flow.ts").then((m) =>
+    m.getOnboardingRoute ? m : m.default
+  );
 
 test("account flow includes the complete guided setup", async () => {
   const { getOnboardingRoute } = await load();
@@ -71,8 +74,10 @@ test("the local setup step is wired through its helpers", () => {
   const source = readFileSync("src/components/OnboardingFlow.tsx", "utf8");
   // Plan inputs and Proceed live in localSetupFlow.ts, where they are tested.
   assert.match(source, /planLocalSetup\(\{/);
-  assert.match(source, /proceedWithLocalSetup\(localSetupPlan, handOff, \(beforeComplete\) =>/);
+  assert.match(source, /proceedWithLocalSetup\(planToApply, handOff, \(beforeComplete\) =>/);
   assert.match(source, /finalizeOnboarding\("local", beforeComplete\)/);
+  // Local setup omits the "Use OpenWhispr Cloud instead" button in this offline-first fork.
+  assert.doesNotMatch(source, /onUseCloud=\{requestCloudSetup\}/);
   // A policy refresh that is loading or failed keeps the plan the step is using.
   assert.match(source, /const localSetupPlan = computedLocalSetupPlan \?\? latchedLocalSetupPlan;/);
   assert.doesNotMatch(source, /buildLocalSetupPlan|applyLocalSetupSettings/);
@@ -84,6 +89,13 @@ test("the local setup step is wired through its helpers", () => {
   assert.match(source, new RegExp(String.raw`${placeholder} \? t\("common\.policyUnresolved"\)`));
   // Back during the finish would unmount the step and cancel what Proceed handed on.
   assert.match(source, /backDisabled=\{isFinishing\}/);
+  // SetupChoiceStep recommends Local first and Cloud second.
+  const choiceSource = readFileSync("src/components/onboarding/SetupChoiceStep.tsx", "utf8");
+  assert.ok(
+    choiceSource.indexOf('onSelect("local")') < choiceSource.indexOf("onClick={chooseCloud}"),
+    "Local card renders before Cloud card"
+  );
+  assert.match(choiceSource, /\{localAllowed && \(\s*<SetupCard featured>/);
 });
 
 test("each step asks for its window size, local setup a taller one", async () => {
@@ -115,15 +127,15 @@ test("onboarding sizes the window from the current step", () => {
   assert.match(source, /setOnboardingWindowMode\?\.\(windowMode\);\s*\}, \[windowMode\]\);/);
 });
 
-test("guest flow keeps permissions and the hotkey before setup choice", async () => {
+test("guest flow goes straight from hotkey to local-setup by default", async () => {
   const { getOnboardingRoute } = await load();
   // finalizeOnboarding registers the dictation hotkey on every path, so guests
-  // must still grant the mic and see the key they are getting.
+  // still grant the mic and see the key, then land straight on local-setup.
   assert.deepEqual(getOnboardingRoute({ authPath: "guest", setupMode: null, agentAllowed: true }), [
     "auth",
     "permissions",
     "dictation-hotkey",
-    "setup-choice",
+    "local-setup",
   ]);
 });
 
@@ -154,7 +166,7 @@ test("choosing local appends one step", async () => {
   );
   assert.deepEqual(
     getOnboardingRoute({ authPath: "guest", setupMode: "local", agentAllowed: true }),
-    ["auth", "permissions", "dictation-hotkey", "setup-choice", "local-setup"]
+    ["auth", "permissions", "dictation-hotkey", "local-setup"]
   );
   assert.equal(route.includes("local-dictation"), false);
   assert.equal(route.includes("local-assistant"), false);
@@ -190,12 +202,11 @@ test("a session saved on an old local stage resumes on local-setup", async () =>
   }
 });
 
-test("progress gains one dot when local is chosen", async () => {
+test("progress gains one dot when local is chosen on account route", async () => {
   const { getOnboardingProgress, getOnboardingRoute } = await load();
   for (const context of [
     { authPath: "account", agentAllowed: true },
     { authPath: "account", agentAllowed: false },
-    { authPath: "guest", agentAllowed: true },
   ]) {
     const cloud = getOnboardingRoute({ ...context, setupMode: "cloud" });
     const local = getOnboardingRoute({ ...context, setupMode: "local" });
@@ -205,6 +216,8 @@ test("progress gains one dot when local is chosen", async () => {
       total: cloudTotal + 1,
     });
   }
+  const guestLocal = getOnboardingRoute({ authPath: "guest", setupMode: "local", agentAllowed: true });
+  assert.deepEqual(getOnboardingProgress("local-setup", guestLocal), { index: 1, total: 2 });
 });
 
 test("a confirmed enterprise workspace ends the account route at the last guided step", async () => {
@@ -534,9 +547,9 @@ test("an off-route assistant step clamps to its neighbour, not the end of the ro
 test("route helpers recover from ineligible steps", async () => {
   const { getNextOnboardingStep, getOnboardingRoute, reconcileStepWithRoute } = await load();
   const route = getOnboardingRoute({ authPath: "guest", setupMode: null, agentAllowed: true });
-  assert.equal(reconcileStepWithRoute("assistant-demo", route), "setup-choice");
+  assert.equal(reconcileStepWithRoute("assistant-demo", route), "dictation-hotkey");
   assert.equal(getNextOnboardingStep("auth", route), "permissions");
-  assert.equal(getNextOnboardingStep("setup-choice", route), null);
+  assert.equal(getNextOnboardingStep("local-setup", route), null);
 });
 
 test("progress counts every step the user is shown, once each", async () => {
@@ -576,10 +589,10 @@ test("progress total tracks the conditional parts of the route", async () => {
 
 test("progress counts only the guest steps that draw a footer", async () => {
   const { getOnboardingProgress, getOnboardingRoute } = await load();
-  // auth and permissions are compact, so the pre-plan guest route counts
-  // dictation-hotkey and setup-choice: a two-dot row.
+  // auth and permissions are compact, so the default guest route counts
+  // dictation-hotkey and local-setup: a two-dot row.
   const guest = getOnboardingRoute({ authPath: "guest", setupMode: null, agentAllowed: true });
-  assert.deepEqual(getOnboardingProgress("setup-choice", guest), { index: 1, total: 2 });
+  assert.deepEqual(getOnboardingProgress("local-setup", guest), { index: 1, total: 2 });
 
   const guestByok = getOnboardingRoute({
     authPath: "guest",

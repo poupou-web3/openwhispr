@@ -243,11 +243,11 @@ export function getOnboardingRoute(context: OnboardingRouteContext): OnboardingS
 
   const route =
     context.authPath === "guest"
-      ? // Guests still need the permission grants and a hotkey they have seen:
-        // finalizeOnboarding registers dictationHotkey either way, and skipping
-        // these steps shipped users who neither granted the mic nor knew their
-        // trigger key.
-        (["auth", "permissions", "dictation-hotkey", "setup-choice"] as OnboardingStepId[])
+      ? // Offline-first guests go straight to local model setup by default (skipping
+        // Cloud vs Local choice); setup-choice stays reachable if they picked byok.
+        context.setupMode === null || context.setupMode === "local"
+        ? (["auth", "permissions", "dictation-hotkey"] as OnboardingStepId[])
+        : (["auth", "permissions", "dictation-hotkey", "setup-choice"] as OnboardingStepId[])
       : [
           ...ACCOUNT_ROUTE,
           ...(context.agentAllowed
@@ -260,7 +260,9 @@ export function getOnboardingRoute(context: OnboardingRouteContext): OnboardingS
     route.splice(route.indexOf("auth") + 1, 0, "required-models");
   }
 
-  if (context.setupMode && context.setupMode !== "cloud") {
+  if (context.authPath === "guest" && (context.setupMode === null || context.setupMode === "local")) {
+    route.push("local-setup");
+  } else if (context.setupMode && context.setupMode !== "cloud") {
     route.push(
       ...SETUP_ROUTES[context.setupMode].filter(
         (stepId) => context.agentAllowed || !stepId.endsWith("assistant")

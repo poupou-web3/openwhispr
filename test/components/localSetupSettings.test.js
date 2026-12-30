@@ -129,7 +129,8 @@ for (const switches of [
     assertNoCloud(store, label);
     const state = store.useSettingsStore.getState();
     assert.equal(state.useCleanupModel, switches.cleanup);
-    assert.equal(state.useDictationAgent, switches.assistant);
+    // Assistant row is removed from onboarding local setup, so it is always written off.
+    assert.equal(state.useDictationAgent, false);
     assert.equal(state.useDictationTranslation, false);
     assertRow(
       store,
@@ -139,7 +140,7 @@ for (const switches of [
       label,
       "openwhispr-local"
     );
-    assertRow(store, ASSISTANT_OWNED_SCOPES, switches.assistant, table.models.assistant, label);
+    assertRow(store, ASSISTANT_OWNED_SCOPES, false, "", label);
   });
 }
 
@@ -166,11 +167,11 @@ test("Proceed drops an older build's pending pick, so it cannot switch the assis
   assertNoCloud(store, "legacy pending");
 });
 
-test("an unavailable assistant is written off, even if its switch was on", async (t) => {
+test("assistant row is omitted and unavailable cleanup is written off", async (t) => {
   const { store, applyLocalSetupSettings, plan } = await setup(t);
   const small = plan(mac({ memoryGb: 8, appleChip: { generation: 1, tier: "" } }));
   assert.equal(small.machineType, "mac-under-16");
-  assert.equal(small.rows.find((r) => r.id === "assistant").label, "unavailable");
+  assert.equal(small.rows.find((r) => r.id === "assistant"), undefined);
   assert.equal(small.rows.find((r) => r.id === "cleanup").label, "unavailable");
 
   applyLocalSetupSettings(small, { cleanup: true, assistant: true });
@@ -232,12 +233,24 @@ test("restart keeps every switched-off scope local", async (t) => {
   assert.equal(storage.getItem("chatAgentMode"), "local");
 });
 
-test("dictation writes the engine and model for all three transcription contexts", async (t) => {
-  const { store, applyLocalSetupSettings, plan } = await setup(t);
+test("dictation writes TinyASR, Cohere, Ribbon 1, and Whisper selections cleanly", async (t) => {
+  const { storage, store, applyLocalSetupSettings, plan } = await setup(t);
   const switches = { cleanup: false, assistant: false };
 
-  applyLocalSetupSettings(plan(mac({}), { languages: ["de"] }), switches);
+  // Default on Apple Silicon macOS is Telegram TinyASR.
+  const frPlan = plan(mac({}), { languages: ["fr"] });
+  applyLocalSetupSettings(frPlan, switches);
+  assert.equal(storage.getItem("tinyASRLanguage"), "fr");
+  assert.equal(store.useSettingsStore.getState().useLocalWhisper, true);
+
+  // Picking Ribbon 1 clears tinyASRLanguage and configures nvidia slot.
+  const ribbonOption = frPlan.dictationOptions.find((o) => o.modelId === "openwhispr-ribbon-1");
+  applyLocalSetupSettings(
+    { ...frPlan, rows: frPlan.rows.map((r) => (r.id === "dictation" ? ribbonOption : r)) },
+    switches
+  );
   let state = store.useSettingsStore.getState();
+  assert.equal(storage.getItem("tinyASRLanguage"), null);
   assert.equal(state.localTranscriptionProvider, "nvidia");
   assert.equal(state.parakeetModel, "openwhispr-ribbon-1");
   assert.equal(state.useLocalWhisper, true);
@@ -249,14 +262,25 @@ test("dictation writes the engine and model for all three transcription contexts
     assert.equal(state[key], "local", key);
   }
 
-  applyLocalSetupSettings(plan(mac({}), { languages: ["ja"] }), switches);
+  // Picking Cohere configures cohere slot.
+  const cohereOption = frPlan.dictationOptions.find(
+    (o) => o.modelId === "cohere-transcribe-2.0-nano"
+  );
+  applyLocalSetupSettings(
+    { ...frPlan, rows: frPlan.rows.map((r) => (r.id === "dictation" ? cohereOption : r)) },
+    switches
+  );
   state = store.useSettingsStore.getState();
   assert.equal(state.localTranscriptionProvider, "cohere");
   assert.equal(state.cohereModel, "cohere-transcribe-2.0-nano");
   assert.equal(state.meetingLocalTranscriptionProvider, "cohere");
   assert.equal(state.uploadLocalTranscriptionProvider, "cohere");
 
-  applyLocalSetupSettings(plan(mac({}), { languages: ["nb"] }), switches);
+  // Non-Apple-Silicon Whisper fallback.
+  applyLocalSetupSettings(
+    plan(mac({ arch: "x64", appleChip: null, parakeetSupported: false }), { languages: ["nb"] }),
+    switches
+  );
   state = store.useSettingsStore.getState();
   assert.equal(state.localTranscriptionProvider, "whisper");
   assert.equal(state.whisperModel, "small");
@@ -293,31 +317,32 @@ test("a row still downloading at Proceed is off until its model lands, then on",
     plan,
   } = await setup(t);
   const p = plan(mac({}));
-  // Cleanup on disk at Proceed; the assistant still downloading.
-  applyLocalSetupSettings(p, { cleanup: true, assistant: false });
-  rememberPendingLocalSetupRows(p, ["assistant"]);
+  // Cleanup still downloading at Proceed (assistant row is removed in this fork).
+  applyLocalSetupSettings(p, { cleanup: false, assistant: false });
+  rememberPendingLocalSetupRows(p, ["cleanup"]);
 
-  assertNoCloud(store, "pending assistant");
-  assertRow(store, ASSISTANT_OWNED_SCOPES, false, "", "pending assistant");
-  assert.equal(store.useSettingsStore.getState().useDictationAgent, false);
+  assertNoCloud(store, "pending cleanup");
+  assertRow(store, DICTATION_CLEANUP_SCOPES, false, "", "pending cleanup");
+  assert.equal(store.useSettingsStore.getState().useCleanupModel, false);
   assert.equal(storage.getItem("localSetupPending"), "true", "the tray may apply it");
 
   // Another model landing changes nothing.
-  activatePendingLocalSetupModel(table.models.cleanup);
-  assert.equal(store.useSettingsStore.getState().useDictationAgent, false);
-
   activatePendingLocalSetupModel(table.models.assistant);
-  assertNoCloud(store, "assistant landed");
-  assertRow(store, ASSISTANT_OWNED_SCOPES, true, table.models.assistant, "assistant landed");
+  assert.equal(store.useSettingsStore.getState().useCleanupModel, false);
+
+  activatePendingLocalSetupModel(table.models.cleanup);
+  assertNoCloud(store, "cleanup landed");
   assertRow(
     store,
     DICTATION_CLEANUP_SCOPES,
     true,
     table.models.cleanup,
-    "cleanup unchanged",
+    "cleanup landed",
     "openwhispr-local"
   );
-  assert.equal(store.useSettingsStore.getState().useDictationAgent, true);
+  assertRow(store, ASSISTANT_OWNED_SCOPES, false, "", "assistant remains off");
+  assert.equal(store.useSettingsStore.getState().useCleanupModel, true);
+  assert.equal(store.useSettingsStore.getState().useDictationAgent, false);
   assert.equal(storage.getItem("pendingLocalModelSelectionsV1"), null, "consumed");
 });
 

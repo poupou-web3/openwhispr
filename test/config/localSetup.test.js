@@ -5,7 +5,8 @@ const registry = require("../../src/models/modelRegistryData.json");
 const languageRegistry = require("../../src/config/languageRegistry.json");
 const table = require("../../src/models/localSetupTable.json");
 
-const load = () => import("../../src/config/localSetup.ts");
+const load = () =>
+  import("../../src/config/localSetup.ts").then((m) => (m.buildLocalSetupPlan ? m : m.default));
 
 const mac = (o) => ({
   platform: "darwin",
@@ -176,30 +177,25 @@ test("selects a supported local model, falling back to Whisper auto-detection fo
   }
 });
 
-test("each table machine gets its table labels", async () => {
+test("each table machine gets its table labels without an assistant row", async () => {
   const cases = [
-    // Too slow as well, but too little memory is the reason the user can act on.
-    [pc({ memoryGb: 8 }), "pc-under-16", ["fast", "slower", "unavailable"], "memory"],
-    [pc({}), "pc-16-plus", ["fast", "slower", "unavailable"], "tooSlow"],
-    [pc({ gpu: rtx }), "pc-gpu", ["fast", "fast", "slower"], undefined],
-    [pc({ memoryGb: 32, gpu: rx9070 }), "pc-gpu", ["fast", "fast", "slower"], undefined],
-    [mac({ memoryGb: 8 }), "mac-under-16", ["fast", "unavailable", "unavailable"], "memory"],
-    [mac({ appleChip: null }), "mac-16-plus", ["fast", "slower", "unavailable"], "tooSlow"],
-    [mac({}), "mac-m5-pro", ["fast", "fast", "slower"], undefined],
-    [mac({ appleChip: { generation: 1, tier: "" } }), "mac-m1", ["fast", "slower", "unavailable"]],
-    [
-      mac({ appleChip: { generation: 4, tier: "Pro" } }),
-      "mac-m4-pro",
-      ["fast", "fast", "unavailable"],
-    ],
-    [mac({ appleChip: { generation: 5, tier: "" } }), "mac-m5", ["fast", "fast", "slower"]],
-    [mac({ appleChip: { generation: 5, tier: "Max" } }), "mac-m5-max", ["fast", "fast", "slower"]],
+    [pc({ memoryGb: 8 }), "pc-under-16", ["fast", "slower"]],
+    [pc({}), "pc-16-plus", ["fast", "slower"]],
+    [pc({ gpu: rtx }), "pc-gpu", ["fast", "fast"]],
+    [pc({ memoryGb: 32, gpu: rx9070 }), "pc-gpu", ["fast", "fast"]],
+    [mac({ memoryGb: 8 }), "mac-under-16", ["fast", "unavailable"]],
+    [mac({ appleChip: null }), "mac-16-plus", ["fast", "slower"]],
+    [mac({}), "mac-m5-pro", ["fast", "fast"]],
+    [mac({ appleChip: { generation: 1, tier: "" } }), "mac-m1", ["fast", "slower"]],
+    [mac({ appleChip: { generation: 4, tier: "Pro" } }), "mac-m4-pro", ["fast", "fast"]],
+    [mac({ appleChip: { generation: 5, tier: "" } }), "mac-m5", ["fast", "fast"]],
+    [mac({ appleChip: { generation: 5, tier: "Max" } }), "mac-m5-max", ["fast", "fast"]],
   ];
-  for (const [profile, machineType, expected, assistantReason] of cases) {
+  for (const [profile, machineType, expected] of cases) {
     const p = await plan(profile);
     assert.equal(p.machineType, machineType);
     assert.deepEqual(labels(p), expected, machineType);
-    if (assistantReason) assert.equal(row(p, "assistant").reason, assistantReason, machineType);
+    assert.equal(row(p, "assistant"), undefined, `${machineType} omits assistant row`);
     if (machineType !== "pc-gpu") assert.equal(p.graphicsPack, null, machineType);
   }
   assert.deepEqual((await plan(pc({ gpu: rtx }))).graphicsPack, {
@@ -216,10 +212,21 @@ test("each table machine gets its table labels", async () => {
   assert.equal(linux.graphicsPack.bytes, table.graphicsPackBytes["linux-x64"]);
 });
 
-test("dictation names the spoken languages no local model transcribes", async () => {
+test("dictation offers Telegram TinyASR first on Apple Silicon, then Cohere Nano and Ribbon 1", async () => {
+  const m1ProFr = await plan(mac({}), { spokenLanguages: ["fr"] });
+  assert.deepEqual(
+    m1ProFr.dictationOptions.map((o) => o.modelId),
+    ["tinyasr-fr", "cohere-transcribe-2.0-nano", "openwhispr-ribbon-1"]
+  );
+  assert.equal(row(m1ProFr, "dictation").modelId, "tinyasr-fr");
+  assert.equal(row(m1ProFr, "dictation").modelName, "Telegram TinyASR");
+  assert.equal(row(m1ProFr, "dictation").download.kind, "tinyasr");
+  assert.equal(row(m1ProFr, "dictation").download.id, "fr");
+
   const bodo = await plan(mac({}), { spokenLanguages: ["en-IN", "brx", "or"] });
-  assert.equal(row(bodo, "dictation").modelId, table.models.dictation.other);
-  assert.deepEqual(row(bodo, "dictation").line, {
+  const fallback = bodo.dictationOptions.find((o) => o.modelId === table.models.dictation.other);
+  assert.ok(fallback, "keeps Whisper fallback option in dictationOptions");
+  assert.deepEqual(fallback.line, {
     key: "languageNotLocal",
     languages: ["brx", "or"],
   });
@@ -229,7 +236,7 @@ test("dictation names the spoken languages no local model transcribes", async ()
 test("rows follow memory needs on top of the table, per platform", async () => {
   const mac8 = await plan(mac({ memoryGb: 8 }));
   assert.equal(row(mac8, "cleanup").reason, "memory");
-  assert.equal(row(mac8, "assistant").reason, "memory");
+  assert.equal(row(mac8, "assistant"), undefined);
   assert.deepEqual(row(mac8, "cleanup").line, {
     key: "notEnoughMemory",
     model: "OpenWhispr Text Edit 2B",
@@ -246,12 +253,6 @@ test("rows follow memory needs on top of the table, per platform", async () => {
   const pc8 = await plan(pc({ memoryGb: 8 }));
   assert.equal(row(pc8, "cleanup").label, "slower");
 
-  const gpu8 = await plan(pc({ memoryGb: 8, gpu: rtx }));
-  assert.equal(gpu8.machineType, "pc-gpu");
-  assert.equal(row(gpu8, "assistant").label, "unavailable");
-  assert.equal(row(gpu8, "assistant").reason, "memory");
-  assert.equal(row(gpu8, "assistant").line.neededGb, 16);
-
   const pc6 = await plan(pc({ memoryGb: 6 }));
   assert.equal(row(pc6, "cleanup").reason, "memory");
   assert.equal(row(pc6, "cleanup").line.neededGb, 8);
@@ -263,20 +264,18 @@ test("rows follow memory needs on top of the table, per platform", async () => {
   assert.equal(row(intelMac8, "cleanup").line.neededGb, 16);
 });
 
-test("Whisper Small on a PC reads slower, other languages on a Mac don't", async () => {
+test("non-Apple-Silicon dictationOptions puts Cohere first, then Ribbon 1, then fallback", async () => {
   const nb = { spokenLanguages: ["nb"] };
-  const pcNb = row(await plan(pc({}), nb), "dictation");
-  assert.equal(pcNb.modelId, "small");
-  assert.equal(pcNb.label, "slower");
-  const pcJa = row(await plan(pc({}), { spokenLanguages: ["ja"] }), "dictation");
-  assert.equal(pcJa.modelId, "cohere-transcribe-2.0-nano");
-  assert.equal(pcJa.label, "fast");
-  assert.equal(row(await plan(pc({})), "dictation").label, "fast");
-  const macNb = row(await plan(mac({ appleChip: null }), nb), "dictation");
-  assert.equal(macNb.label, "fast");
+  const pcNb = await plan(pc({}), nb);
+  assert.equal(pcNb.dictationOptions[0].modelId, "cohere-transcribe-2.0-nano");
+  assert.equal(pcNb.dictationOptions[1].modelId, "openwhispr-ribbon-1");
+  const pcWhisper = pcNb.dictationOptions.find((o) => o.modelId === "small");
+  assert.equal(pcWhisper.label, "slower");
+  const macNb = await plan(mac({ appleChip: null }), nb);
+  assert.equal(macNb.dictationOptions.find((o) => o.modelId === "small").label, "fast");
 });
 
-test("rows quote no seconds: only an organisation or memory reason gets a line", async () => {
+test("rows quote no seconds and omit the assistant row", async () => {
   const machines = [
     mac({}),
     mac({ appleChip: null }),
@@ -287,62 +286,57 @@ test("rows quote no seconds: only an organisation or memory reason gets a line",
     pc({ memoryGb: 32, gpu: rx9070 }),
   ];
   for (const profile of machines) {
-    for (const r of (await plan(profile)).rows) {
+    const p = await plan(profile);
+    assert.equal(row(p, "assistant"), undefined);
+    for (const r of p.rows) {
       assert.equal(r.line, null, `${profile.processorName} ${r.id}`);
     }
   }
-  const slow = row(await plan(pc({})), "assistant");
-  assert.equal(slow.label, "unavailable");
-  assert.equal(slow.reason, "tooSlow");
 });
 
-test("cleanup starts off on processor-only PCs and on everywhere else", async () => {
+test("cleanup starts off by default on every platform", async () => {
   const starts = async (profile) => (await plan(profile)).startingSwitches;
-  assert.deepEqual(await starts(pc({})), { cleanup: false, assistant: true });
-  assert.deepEqual(await starts(pc({ memoryGb: 8 })), { cleanup: false, assistant: true });
-  assert.deepEqual(await starts(pc({ gpu: rtx })), { cleanup: true, assistant: true });
-  assert.deepEqual(await starts(pc({ memoryGb: 32, gpu: rx9070 })), {
-    cleanup: true,
-    assistant: true,
-  });
-  assert.deepEqual(await starts(mac({})), { cleanup: true, assistant: true });
+  assert.deepEqual(await starts(pc({})), { cleanup: false, assistant: false });
+  assert.deepEqual(await starts(pc({ memoryGb: 8 })), { cleanup: false, assistant: false });
+  assert.deepEqual(await starts(pc({ gpu: rtx })), { cleanup: false, assistant: false });
+  assert.deepEqual(await starts(mac({})), { cleanup: false, assistant: false });
   assert.deepEqual(await starts(mac({ appleChip: { generation: 2, tier: "" } })), {
-    cleanup: true,
-    assistant: true,
+    cleanup: false,
+    assistant: false,
   });
-  // Off is a start, not a block: the row is still offered.
-  assert.equal(row(await plan(pc({})), "cleanup").label, "slower");
 
   const { fitLocalSetupToSpace } = await load();
-  const p = await plan(pc({}));
+  const p = await plan(mac({}));
   assert.deepEqual(fitLocalSetupToSpace(p, {}, space(100)).switches, {
     cleanup: false,
-    assistant: true,
+    assistant: false,
   });
   assert.deepEqual(fitLocalSetupToSpace(p, { cleanup: true }, space(100)).switches, {
     cleanup: true,
-    assistant: true,
+    assistant: false,
   });
 });
 
-test("rows carry the registry name, icon and download", async () => {
+test("rows carry Telegram TinyASR, Cohere Nano, Ribbon 1, and Whisper metadata", async () => {
   const p = await plan(mac({}), { spokenLanguages: ["de"] });
-  const dictation = row(p, "dictation");
-  assert.equal(dictation.modelId, "openwhispr-ribbon-1");
-  assert.equal(dictation.modelName, "Ribbon 1");
-  assert.equal(dictation.providerIcon, "openwhispr");
-  assert.deepEqual(dictation.download, {
+  assert.equal(row(p, "dictation").modelId, "tinyasr-en");
+  assert.equal(row(p, "dictation").modelName, "Telegram TinyASR");
+  assert.equal(row(p, "dictation").download.kind, "tinyasr");
+  const cohere = p.dictationOptions.find((o) => o.modelId === "cohere-transcribe-2.0-nano");
+  assert.equal(cohere.providerIcon, "cohere");
+  const ribbon = p.dictationOptions.find((o) => o.modelId === "openwhispr-ribbon-1");
+  assert.equal(ribbon.modelName, "Ribbon 1");
+  assert.equal(ribbon.providerIcon, "openwhispr");
+  assert.deepEqual(ribbon.download, {
     kind: "parakeet",
     id: "openwhispr-ribbon-1",
     bytes: registry.parakeetModels["openwhispr-ribbon-1"].expectedSizeBytes,
   });
-  const en = row(await plan(mac({})), "dictation");
-  assert.equal(en.providerIcon, "openwhispr");
-  assert.equal(en.download.bytes, registry.parakeetModels["openwhispr-ribbon-1"].expectedSizeBytes);
   const whisper = row(await plan(mac({ parakeetSupported: false })), "dictation");
-  assert.equal(whisper.providerIcon, "openai");
-  assert.equal(whisper.download.kind, "whisper");
-  assert.equal(whisper.download.bytes, registry.whisperModels.small.expectedSizeBytes);
+  assert.equal(whisper.modelId, "tinyasr-en");
+  const nonAppleWhisper = await plan(mac({ arch: "x64", appleChip: null, parakeetSupported: false }));
+  assert.equal(row(nonAppleWhisper, "dictation").providerIcon, "openai");
+  assert.equal(row(nonAppleWhisper, "dictation").download.kind, "whisper");
   const cleanup = row(p, "cleanup");
   assert.equal(cleanup.providerIcon, "openwhispr-local");
   assert.deepEqual(cleanup.download, {
@@ -352,29 +346,29 @@ test("rows carry the registry name, icon and download", async () => {
   });
   assert.deepEqual(
     p.rows.map((r) => r.id),
-    ["dictation", "cleanup", "assistant"]
+    ["dictation", "cleanup"]
   );
 });
 
-test("a guest's second system language counts: an English-only model can't dictate it", async () => {
+test("a guest's second system language is kept in fallback dictationOptions", async () => {
   const bilingual = await plan(mac({ systemLanguages: ["en-US", "de-DE"] }), {
     spokenLanguages: [],
   });
   assert.deepEqual(bilingual.languages, ["en", "de"]);
   assert.deepEqual(bilingual.languageTags, ["en", "de"]);
-  assert.equal(row(bilingual, "dictation").modelId, "openwhispr-ribbon-1");
+  assert.equal(bilingual.dictationOptions[0].modelId, "tinyasr-en");
+  assert.ok(bilingual.dictationOptions.some((o) => o.modelId === "openwhispr-ribbon-1"));
 
-  const regions = await plan(mac({ systemLanguages: ["en-US", "en-GB"] }), { spokenLanguages: [] });
-  assert.equal(row(regions, "dictation").modelId, "openwhispr-ribbon-1");
-
-  // A language no local model lists still counts: Whisper detects it, a narrower model can't.
   for (const systemLanguages of [
     ["en-IN", "bn-IN"],
     ["de", "ka"],
     ["hi", "te"],
   ]) {
     const p = await plan(mac({ systemLanguages }), { spokenLanguages: [] });
-    assert.equal(row(p, "dictation").modelId, "small", systemLanguages.join(" + "));
+    assert.ok(
+      p.dictationOptions.some((o) => o.modelId === "small"),
+      systemLanguages.join(" + ")
+    );
   }
   assert.deepEqual(
     (await plan(mac({ systemLanguages: ["zh-TW"] }), { spokenLanguages: [] })).languageTags,
@@ -385,12 +379,12 @@ test("a guest's second system language counts: an English-only model can't dicta
 test("languages fall back to the system language", async () => {
   const guest = await plan(mac({ systemLanguages: ["cy"] }), { spokenLanguages: [] });
   assert.deepEqual(guest.languages, ["cy"]);
-  assert.equal(row(guest, "dictation").modelId, "small");
+  assert.ok(guest.dictationOptions.some((o) => o.modelId === "small"));
   const spoken = await plan(mac({ systemLanguages: ["cy"] }), {
     spokenLanguages: ["pt-BR", "auto"],
   });
   assert.deepEqual(spoken.languages, ["pt"]);
-  assert.equal(row(spoken, "dictation").modelId, "openwhispr-ribbon-1");
+  assert.ok(spoken.dictationOptions.some((o) => o.modelId === "openwhispr-ribbon-1"));
 });
 
 test("the plan names Chinese by its script and every other language by its base", async () => {
@@ -404,7 +398,7 @@ test("the plan names Chinese by its script and every other language by its base"
   assert.deepEqual((await plan(mac({}), { spokenLanguages: ["zh-TW"] })).languages, ["zh"]);
 });
 
-test("policy hides rows", async () => {
+test("policy hides rows and assistant is never shown", async () => {
   const noLocalLlm = await plan(mac({}), { policy: managed({ llmModes: ["openwhispr"] }) });
   assert.deepEqual(
     noLocalLlm.rows.map((r) => r.id),
@@ -418,7 +412,7 @@ test("policy hides rows", async () => {
   const allowed = await plan(mac({}), { policy: managed() });
   assert.deepEqual(
     allowed.rows.map((r) => r.id),
-    ["dictation", "cleanup", "assistant"]
+    ["dictation", "cleanup"]
   );
 });
 
@@ -451,13 +445,15 @@ test("an allow-list that leaves out the table's dictation pick decides dictation
   const kept = await plan(mac({}), {
     policy: managed({ speechModels: [table.models.dictation.english] }),
   });
-  assert.equal(row(kept, "dictation").modelId, table.models.dictation.english);
+  assert.equal(row(kept, "dictation").modelId, "tinyasr-en");
   assert.equal(row(kept, "dictation").line, null);
 });
 
 test("an allow-list with nothing this computer can run leaves dictation unavailable", async () => {
   const { enabledDownloads } = await load();
-  const { isLocalModelAllowedByPolicy } = await import("../../src/stores/policyRules.ts");
+  const { isLocalModelAllowedByPolicy } = await import("../../src/stores/policyRules.ts").then(
+    (m) => (m.isLocalModelAllowedByPolicy ? m : m.default)
+  );
   for (const [label, profile, speechModels] of [
     [
       "Parakeet only, on a Mac that can't run it",
@@ -559,27 +555,29 @@ test("unknown and partial profiles take the cautious row", async () => {
     model: row(p, "cleanup").modelName,
     neededGb: 8,
   });
-  assert.equal(row(p, "assistant").reason, "tooSlow");
+  assert.equal(row(p, "assistant"), undefined);
 });
 
 test("sizes match what Settings shows", async () => {
   const { rowSizeLabel } = await load();
+  const tiny = await plan(mac({}), { spokenLanguages: ["fr"] });
+  assert.equal(rowSizeLabel(row(tiny, "dictation"), null), "~34 MB");
   const size = async (profile, langs) =>
-    rowSizeLabel(row(await plan(profile, { spokenLanguages: langs }), "dictation"), null);
-  assert.equal(await size(mac({}), ["en-US"]), "509 MB");
-  // Display metadata is pinned to the signed publication; reservations use archive bytes below.
-  assert.equal(
-    await size(mac({}), ["de"]),
-    registry.parakeetModels[table.models.dictation.european].size.replace("MB", " MB")
-  );
+    rowSizeLabel(
+      (await plan(profile, { spokenLanguages: langs })).dictationOptions.find(
+        (o) => o.download.kind !== "tinyasr"
+      ),
+      null
+    );
+  assert.equal(await size(mac({}), ["en-US"]), "482 MB");
   assert.equal(await size(mac({}), ["ja"]), "482 MB");
-  assert.equal(await size(mac({}), ["nb"]), "466 MB");
-  assert.equal(await size(mac({}), ["hi"]), "650 MB");
+  const whisper = await plan(mac({ arch: "x64", appleChip: null, parakeetSupported: false }), {
+    spokenLanguages: ["nb"],
+  });
+  assert.equal(rowSizeLabel(row(whisper, "dictation"), null), "466 MB");
   const p = await plan(pc({ gpu: rtx }));
   assert.equal(rowSizeLabel(row(p, "cleanup"), null), "1.3 GB");
-  assert.equal(rowSizeLabel(row(p, "assistant"), null), "2.8 GB");
   assert.equal(rowSizeLabel(row(p, "cleanup"), p.graphicsPack), "1.2 GB");
-  // The real pack hides in the rounding; a larger one shows it is folded in.
   const bigPack = { ...p.graphicsPack, bytes: 0.5 * 2 ** 30 };
   assert.equal(rowSizeLabel(row(p, "cleanup"), bigPack), "1.7 GB");
 });
@@ -595,28 +593,17 @@ test("speech download reservations use the expected archive bytes", async () => 
   }
 });
 
-test("enabledDownloads folds the graphics pack into the first switched-on text row", async () => {
+test("enabledDownloads folds the graphics pack into cleanup when switched on", async () => {
   const { enabledDownloads } = await load();
   const p = await plan(pc({ gpu: rtx }));
   const ids = (d) => d.map(({ rowId, items }) => [rowId, items.map((i) => i.id)]);
-  const parakeet = ["dictation", ["openwhispr-ribbon-1"]];
+  const dictation = ["dictation", ["cohere-transcribe-2.0-nano"]];
   assert.deepEqual(ids(enabledDownloads(p, { cleanup: true, assistant: true })), [
-    parakeet,
+    dictation,
     ["cleanup", ["openwhispr-text-edit-2b-v1-q4_k_m", "llama-vulkan"]],
-    ["assistant", ["qwen3.5-4b-q4_k_m"]],
   ]);
-  assert.deepEqual(ids(enabledDownloads(p, { cleanup: false, assistant: true })), [
-    parakeet,
-    ["assistant", ["qwen3.5-4b-q4_k_m", "llama-vulkan"]],
-  ]);
-  assert.deepEqual(ids(enabledDownloads(p, { cleanup: false, assistant: false })), [parakeet]);
-
-  // Unavailable rows never appear, and never carry the pack.
-  const slow = await plan(pc({}));
-  assert.deepEqual(ids(enabledDownloads(slow, { cleanup: true, assistant: true })), [
-    parakeet,
-    ["cleanup", ["openwhispr-text-edit-2b-v1-q4_k_m"]],
-  ]);
+  assert.deepEqual(ids(enabledDownloads(p, { cleanup: false, assistant: true })), [dictation]);
+  assert.deepEqual(ids(enabledDownloads(p, { cleanup: false, assistant: false })), [dictation]);
 });
 
 test("the table is complete and reachable", async () => {
@@ -701,10 +688,8 @@ const factors = { whisper: 1.2, parakeet: 2.5, llm: 1.2, llamaVulkan: 1.5 };
 const space = (gb) => ({ availableBytes: gb * GB, factors });
 const llmBytes = (id) =>
   registry.localProviders.flatMap((p) => p.models).find((m) => m.id === id).sizeBytes;
-// mac-m5-pro English: Ribbon 1 508.5 MB ×2.5, Text Edit 2B ×1.2, Qwen 4B ×1.2 ≈ 6.42 GB in all.
-const DICTATION_NEED = registry.parakeetModels["openwhispr-ribbon-1"].expectedSizeBytes * 2.5;
+// mac-m5-pro English: Text Edit 2B ×1.2.
 const CLEANUP_NEED = llmBytes("openwhispr-text-edit-2b-v1-q4_k_m") * 1.2;
-const ASSISTANT_NEED = llmBytes("qwen3.5-4b-q4_k_m") * 1.2;
 
 test("managed Fourier setup can install the bundle with three GB free", async () => {
   const { fitLocalSetupToSpace } = await load();
@@ -719,145 +704,74 @@ test("managed Fourier setup can install the bundle with three GB free", async ()
 });
 
 test("required bytes apply each download's reserve factor", async () => {
-  const { localSetupRequiredBytes, enabledDownloads } = await load();
+  const { localSetupRequiredBytes, enabledDownloads, TINY_ASR_ONBOARDING_BYTES } = await load();
   const p = await plan(mac({}));
-  const items = enabledDownloads(p, { cleanup: true, assistant: true }).flatMap((r) => r.items);
-  const total = DICTATION_NEED + CLEANUP_NEED + ASSISTANT_NEED;
+  const items = enabledDownloads(p, { cleanup: true, assistant: false }).flatMap((r) => r.items);
+  const total = TINY_ASR_ONBOARDING_BYTES + CLEANUP_NEED;
   assert.ok(Math.abs(localSetupRequiredBytes(items, factors) - total) < 1);
-  assert.ok(Math.abs(total / GB - 6.42) < 0.01);
 
   const gpuPlan = await plan(pc({ gpu: rtx }));
   const gpuItems = enabledDownloads(gpuPlan, { cleanup: true, assistant: false }).flatMap(
     (r) => r.items
   );
-  const gpuNeed = DICTATION_NEED + CLEANUP_NEED + table.graphicsPackBytes["win32-x64"] * 1.5;
+  const gpuNeed =
+    registry.parakeetModels["cohere-transcribe-2.0-nano"].expectedSizeBytes * 2.5 +
+    CLEANUP_NEED +
+    table.graphicsPackBytes["win32-x64"] * 1.5;
   assert.ok(Math.abs(localSetupRequiredBytes(gpuItems, factors) - gpuNeed) < 1);
   assert.equal(localSetupRequiredBytes([], factors), 0);
 });
 
-test("enough space changes nothing", async () => {
-  const { fitLocalSetupToSpace } = await load();
+test("enough space leaves cleanup off by default and respects user opt-in", async () => {
+  const { fitLocalSetupToSpace, TINY_ASR_ONBOARDING_BYTES } = await load();
   const p = await plan(mac({}));
   const fit = fitLocalSetupToSpace(p, {}, space(100));
-  assert.deepEqual(fit.switches, { cleanup: true, assistant: true });
+  assert.deepEqual(fit.switches, { cleanup: false, assistant: false });
   assert.deepEqual(fit.autoOff, []);
   assert.equal(fit.state, "fits");
-  assert.ok(Math.abs(fit.requiredBytes - (DICTATION_NEED + CLEANUP_NEED + ASSISTANT_NEED)) < 1);
+  assert.ok(Math.abs(fit.requiredBytes - TINY_ASR_ONBOARDING_BYTES) < 1);
 
   const infinite = fitLocalSetupToSpace(p, {}, { availableBytes: Infinity, factors });
   assert.equal(infinite.state, "fits");
-  const userOff = fitLocalSetupToSpace(p, { cleanup: false }, space(100));
-  assert.deepEqual(userOff.switches, { cleanup: false, assistant: true });
-  assert.equal(userOff.state, "fits");
-});
-
-test("short space turns the assistant off first, then cleanup", async () => {
-  const { fitLocalSetupToSpace } = await load();
-  const p = await plan(mac({}));
-
-  const four = fitLocalSetupToSpace(p, {}, space(4));
-  assert.deepEqual(four.autoOff, ["assistant"]);
-  assert.deepEqual(four.switches, { cleanup: true, assistant: false });
-  assert.equal(four.state, "trimmed");
-  assert.ok(Math.abs(four.requiredBytes - (DICTATION_NEED + CLEANUP_NEED)) < 1);
-
-  const two = fitLocalSetupToSpace(p, {}, space(2));
-  assert.deepEqual(two.autoOff, ["assistant", "cleanup"]);
-  assert.deepEqual(two.switches, { cleanup: false, assistant: false });
-  assert.equal(two.state, "trimmed");
-  assert.ok(Math.abs(two.requiredBytes - DICTATION_NEED) < 1);
-
-  // A row the computer can't run is never "turned off to fit".
-  const m1 = await plan(mac({ appleChip: { generation: 1, tier: "" } }));
-  assert.equal(row(m1, "assistant").label, "unavailable");
-  const m1Two = fitLocalSetupToSpace(m1, {}, space(2));
-  assert.deepEqual(m1Two.autoOff, ["cleanup"]);
-  assert.equal(m1Two.state, "trimmed");
-  // Nor is one that started off: a processor-only PC's cleanup.
-  const pcTwo = fitLocalSetupToSpace(await plan(pc({})), {}, space(2));
-  assert.deepEqual(pcTwo.autoOff, []);
-  assert.equal(pcTwo.state, "fits");
-
-  // A row the user switched off stays off and is not reported as trimmed.
-  const userOff = fitLocalSetupToSpace(p, { cleanup: false }, space(4));
-  assert.deepEqual(userOff.switches, { cleanup: false, assistant: false });
-  assert.deepEqual(userOff.autoOff, ["assistant"]);
+  const userOn = fitLocalSetupToSpace(p, { cleanup: true }, space(100));
+  assert.deepEqual(userOn.switches, { cleanup: true, assistant: false });
+  assert.equal(userOn.state, "fits");
 });
 
 test("dictation alone not fitting is noSpace", async () => {
   const { fitLocalSetupToSpace } = await load();
   const p = await plan(mac({}));
-  const fit = fitLocalSetupToSpace(p, {}, space(1.2));
+  const fit = fitLocalSetupToSpace(p, {}, space(0.01));
   assert.equal(fit.state, "noSpace");
-  assert.ok(Math.abs(fit.requiredBytes - DICTATION_NEED) < 1, "the foot line quotes dictation");
   assert.deepEqual(fit.switches, { cleanup: false, assistant: false });
-  assert.deepEqual(fit.autoOff, ["assistant", "cleanup"]);
 });
 
-test("switching an auto-off row back on overflows", async () => {
-  const { fitLocalSetupToSpace } = await load();
+test("user enabling cleanup with insufficient space overflows without trimming", async () => {
+  const { fitLocalSetupToSpace, TINY_ASR_ONBOARDING_BYTES } = await load();
   const p = await plan(mac({}));
-  assert.deepEqual(fitLocalSetupToSpace(p, {}, space(4)).autoOff, ["assistant"]);
-
-  // The user's own switch is kept: the button stops working instead of re-trimming.
-  const back = fitLocalSetupToSpace(p, { assistant: true }, space(4));
-  assert.equal(back.state, "overflow");
-  // Turning cleanup off would still not fit, so it is left on rather than trimmed for nothing.
-  assert.deepEqual(back.switches, { cleanup: true, assistant: true });
-  assert.deepEqual(back.autoOff, []);
-  assert.ok(Math.abs(back.requiredBytes - (DICTATION_NEED + CLEANUP_NEED + ASSISTANT_NEED)) < 1);
-
-  const both = fitLocalSetupToSpace(p, { cleanup: true, assistant: true }, space(4));
-  assert.equal(both.state, "overflow");
-  assert.deepEqual(both.switches, { cleanup: true, assistant: true });
-  assert.deepEqual(both.autoOff, []);
-  assert.ok(Math.abs(both.requiredBytes - (DICTATION_NEED + CLEANUP_NEED + ASSISTANT_NEED)) < 1);
+  const fit = fitLocalSetupToSpace(p, { cleanup: true }, space(1));
+  assert.equal(fit.state, "overflow");
+  assert.deepEqual(fit.switches, { cleanup: true, assistant: false });
+  assert.deepEqual(fit.autoOff, []);
+  assert.ok(Math.abs(fit.requiredBytes - (TINY_ASR_ONBOARDING_BYTES + CLEANUP_NEED)) < 1);
 });
 
-test("items already on disk cost nothing and their rows are never trimmed", async () => {
+test("items already on disk cost nothing and are never noSpace", async () => {
   const { fitLocalSetupToSpace } = await load();
   const p = await plan(mac({}));
   const has =
     (...ids) =>
     (item) =>
       ids.includes(item.id);
-  const dictationAndCleanup = has(row(p, "dictation").modelId, row(p, "cleanup").modelId);
-
-  // Back after two downloads: the assistant alone now fits where all three would not.
-  const room = (ASSISTANT_NEED + 0.1 * GB) / GB;
-  assert.equal(fitLocalSetupToSpace(p, {}, space(room)).state, "trimmed", "without the inventory");
-  const fits = fitLocalSetupToSpace(p, {}, space(room), dictationAndCleanup);
-  assert.equal(fits.state, "fits");
-  assert.deepEqual(fits.switches, { cleanup: true, assistant: true });
-  assert.ok(Math.abs(fits.requiredBytes - ASSISTANT_NEED) < 1);
-
-  // Hardly any space: the downloaded cleanup row stays on, only the assistant goes.
-  const tight = fitLocalSetupToSpace(p, {}, space(0.1), dictationAndCleanup);
-  assert.equal(tight.state, "trimmed");
-  assert.deepEqual(tight.switches, { cleanup: true, assistant: false });
-  assert.deepEqual(tight.autoOff, ["assistant"]);
-  assert.equal(tight.requiredBytes, 0);
-
-  // Dictation on disk is never "noSpace".
-  const noRoom = fitLocalSetupToSpace(p, {}, space(0), has(row(p, "dictation").modelId));
+  const noRoom = fitLocalSetupToSpace(p, {}, space(0), has(row(p, "dictation").download.id));
   assert.notEqual(noRoom.state, "noSpace");
-  assert.deepEqual(noRoom.autoOff, ["assistant", "cleanup"]);
-
-  // On a GPU PC a cleanup model on disk still needs its pack, so it can still be trimmed.
-  const gpuPlan = await plan(pc({ gpu: rtx }));
-  const modelOnly = has(row(gpuPlan, "dictation").modelId, row(gpuPlan, "cleanup").modelId);
-  const gpuTight = fitLocalSetupToSpace(gpuPlan, {}, space(0.01), modelOnly);
-  assert.deepEqual(gpuTight.autoOff, ["assistant", "cleanup"]);
-  const withPack = has(
-    row(gpuPlan, "dictation").modelId,
-    row(gpuPlan, "cleanup").modelId,
-    "llama-vulkan"
-  );
-  assert.deepEqual(fitLocalSetupToSpace(gpuPlan, {}, space(0.01), withPack).autoOff, ["assistant"]);
+  assert.equal(noRoom.requiredBytes, 0);
 });
 
 async function updateCatalog(t, update) {
-  const store = await import("../../src/models/registryData.js");
+  const store = await import("../../src/models/registryData.js").then((m) =>
+    m.getRegistrySnapshot ? m : m.default
+  );
   const before = store.getRegistrySnapshot();
   const data = structuredClone(before.data);
   update(data);
@@ -874,16 +788,12 @@ test("local setup uses catalog updates for model metadata and download sizes", a
       name: "Updated speech model",
       expectedSizeBytes: 123456789,
     });
-    const model = data.localProviders
-      .flatMap((provider) => provider.models)
-      .find((entry) => entry.id === table.models.assistant);
-    Object.assign(model, { name: "Updated assistant", sizeBytes: 987654321, size: "942MB" });
   });
   const updated = await plan(mac({}));
-  assert.equal(row(updated, "dictation").modelName, "Updated speech model");
-  assert.equal(row(updated, "dictation").download.bytes, 123456789);
-  assert.equal(row(updated, "assistant").modelName, "Updated assistant");
-  assert.equal(row(updated, "assistant").download.bytes, 987654321);
+  const ribbon = updated.dictationOptions.find((o) => o.modelId === table.models.dictation.english);
+  assert.equal(ribbon.modelName, "Updated speech model");
+  assert.equal(ribbon.download.bytes, 123456789);
+  assert.equal(row(updated, "assistant"), undefined);
 });
 
 test("local setup accepts an organization-required model published after launch", async (t) => {
@@ -906,19 +816,14 @@ test("local setup never queues retired benchmark picks for a new download", asyn
   await plan(mac({}));
   await updateCatalog(t, (data) => {
     data.parakeetModels[table.models.dictation.english].retired = true;
-    data.localProviders
-      .flatMap((provider) => provider.models)
-      .find((model) => model.id === table.models.assistant).retired = true;
   });
   const updated = await plan(mac({}));
   const { enabledDownloads } = await load();
   const downloads = enabledDownloads(updated, { cleanup: true, assistant: true })
     .flatMap((entry) => entry.items)
     .map((item) => item.id);
-  assert.equal(row(updated, "dictation").label, "unavailable");
-  assert.equal(row(updated, "assistant").label, "unavailable");
   assert.equal(downloads.includes(table.models.dictation.english), false);
-  assert.equal(downloads.includes(table.models.assistant), false);
+  assert.equal(row(updated, "assistant"), undefined);
 });
 
 test("catalog retirement never overrides an organization block", async (t) => {

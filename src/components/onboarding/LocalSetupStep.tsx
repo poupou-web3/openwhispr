@@ -12,6 +12,8 @@ import { Check } from "../icons";
 import { AnimatedEllipsis } from "./AnimatedEllipsis";
 import { localSetupComputerName, localSetupLanguageLabel } from "./localSetupLabels";
 import {
+  buildTinyASRRow,
+  defaultTinyASRLanguage,
   enabledDownloads,
   fitLocalSetupToSpace,
   isAppleChipMac,
@@ -22,6 +24,7 @@ import {
   type LocalSetupRow,
   type LocalSetupRowId,
   type LocalSetupSwitches,
+  type TinyASRLanguage,
 } from "../../config/localSetup";
 import type { ComputerProfile } from "../../types/electron";
 import { isQueued, localSetupItemKey } from "./localSetupDownloadState";
@@ -305,15 +308,7 @@ function SetupRow({
     >
       {t("onboarding.rehaul.localSetup.retry")}
     </button>
-  ) : unavailable ? (
-    // The organization's allow-list rules this row out, not the computer, so Cloud isn't the advice.
-    cloudAllowed &&
-    row.reason !== "organization" && (
-      <span className={`ms-1.5 shrink-0 ${BADGE_CLASS}`}>
-        {t("onboarding.rehaul.localSetup.badge.cloud")}
-      </span>
-    )
-  ) : switchable ? (
+  ) : unavailable ? null : switchable ? (
     <span className={`ms-1.5 shrink-0 ${BADGE_CLASS}`}>
       {t("onboarding.rehaul.localSetup.badge.optional")}
     </span>
@@ -395,6 +390,8 @@ function SetupRow({
   );
 }
 
+const TINY_ASR_LANG_OPTIONS: readonly TinyASRLanguage[] = ["fr", "en", "es"];
+
 export function LocalSetupStep({
   plan,
   onProceed,
@@ -402,11 +399,18 @@ export function LocalSetupStep({
 }: {
   plan: LocalSetupPlan;
   /** handOff is taken once onboarding can finish, so a failed finish leaves the downloads here. */
-  onProceed: (handOff: () => LocalSetupHandOff) => void;
+  onProceed: (handOff: () => LocalSetupHandOff, selectedPlan?: LocalSetupPlan) => void;
   onUseCloud?: () => void;
 }): ReactElement {
   const { t, i18n } = useTranslation();
   const { space, settled: spaceSettled } = useLocalSetupSpace();
+  const dictationOptions = useMemo(() => plan.dictationOptions ?? [], [plan.dictationOptions]);
+  const defaultDictationId =
+    dictationOptions[0]?.modelId ?? plan.rows.find((row) => row.id === "dictation")?.modelId ?? "";
+  const [selectedDictationId, setSelectedDictationId] = useState<string>(defaultDictationId);
+  const [tinyLang, setTinyLang] = useState<TinyASRLanguage>(() =>
+    defaultTinyASRLanguage(plan.languages)
+  );
   // Switches the user set. Empty until the first flip, so the space fit may turn
   // rows off; after a flip it holds both, so the fit never overrides the user.
   const [requested, setRequested] = useState<Partial<LocalSetupSwitches>>({});
@@ -420,31 +424,51 @@ export function LocalSetupStep({
   const [onDisk, setOnDisk] = useState<string[]>([]);
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
 
+  const selectedOption = useMemo(() => {
+    const matched =
+      dictationOptions.find((option) => option.modelId === selectedDictationId) ??
+      dictationOptions[0];
+    if (!matched) return undefined;
+    return matched.download.kind === "tinyasr" && matched.label !== "unavailable"
+      ? buildTinyASRRow(tinyLang)
+      : matched;
+  }, [dictationOptions, selectedDictationId, tinyLang]);
+
+  const activePlan = useMemo<LocalSetupPlan>(() => {
+    if (!selectedOption) return plan;
+    return {
+      ...plan,
+      rows: plan.rows.map((row) => (row.id === "dictation" ? selectedOption : row)),
+    };
+  }, [plan, selectedOption]);
+
   const liveFit = useMemo<Fit>(() => {
     // Models already downloaded (say, before Back) need no free space, so the fit
     // waits for the inventory too: a returning user never sees a row trimmed for a
     // frame because what is on disk wasn't known yet.
     const isOnDisk = (item: LocalSetupDownload): boolean =>
       onDisk.includes(localSetupItemKey(item));
-    if (space && inventoryLoaded) return fitLocalSetupToSpace(plan, requested, space, isOnDisk);
+    if (space && inventoryLoaded) {
+      return fitLocalSetupToSpace(activePlan, requested, space, isOnDisk);
+    }
     // Not read yet: everything fits until the reads say otherwise.
     return {
-      switches: { ...plan.startingSwitches, ...requested },
+      switches: { ...activePlan.startingSwitches, ...requested },
       autoOff: [],
       state: "fits",
       requiredBytes: 0,
     };
-  }, [plan, requested, space, onDisk, inventoryLoaded]);
+  }, [activePlan, requested, space, onDisk, inventoryLoaded]);
   const fit = frozenFit ?? liveFit;
   const { switches } = fit;
 
-  const downloads = useLocalSetupDownloads(plan, switches);
+  const downloads = useLocalSetupDownloads(activePlan, switches);
   // Adjusting state during render: React re-renders straight away with the new
   // inventory, before anything is committed, so the fit never shows stale rows.
   if (downloads.onDisk !== onDisk) setOnDisk(downloads.onDisk);
   if (downloads.inventoryLoaded !== inventoryLoaded) setInventoryLoaded(downloads.inventoryLoaded);
-  const queue = useMemo(() => enabledDownloads(plan, switches), [plan, switches]);
-  const onMac = plan.profile.platform === "darwin";
+  const queue = useMemo(() => enabledDownloads(activePlan, switches), [activePlan, switches]);
+  const onMac = activePlan.profile.platform === "darwin";
 
   const offToFit = [...fit.autoOff, ...keptOffToFit].filter(
     (id) => id !== "dictation" && !switches[id]
@@ -456,7 +480,7 @@ export function LocalSetupStep({
   // Download waits for the free-space read and the inventory, or it would freeze a
   // fit that hasn't seen either.
   const readsLanded = spaceSettled && inventoryLoaded;
-  const currentDictation = plan.rows.find((row) => row.id === "dictation");
+  const currentDictation = activePlan.rows.find((row) => row.id === "dictation");
   // Retirement stops new downloads, but a transfer already started can finish and
   // keep working. A different model or an organization block must still stop Proceed.
   const completedRetiredDictation =
@@ -492,7 +516,7 @@ export function LocalSetupStep({
 
   const press = (): void => {
     if (phase === "proceed") {
-      onProceed(downloads.handOff);
+      onProceed(downloads.handOff, activePlan);
     } else if (phase === "download") {
       setFrozenFit(liveFit);
       setStartedDictation(currentDictation ?? null);
@@ -534,16 +558,128 @@ export function LocalSetupStep({
     if (row.reason === "catalog") return null;
     if (row.label === "unavailable")
       return t("onboarding.rehaul.localSetup.unavailable.exceedsMemory");
+    if (row.download.kind === "tinyasr") {
+      return t("onboarding.rehaul.localSetup.description.tinyasr");
+    }
     // A switched-off row still says what it does: the switch shows it's off.
     return t(DESCRIPTION_KEYS[row.id]);
   };
 
+  const optionDescription = (option: LocalSetupRow): string => {
+    if (option.download.kind === "tinyasr") {
+      return t("onboarding.rehaul.localSetup.description.tinyasr");
+    }
+    if (option.modelId === "cohere-transcribe-2.0-nano") {
+      return t("onboarding.rehaul.localSetup.description.cohere");
+    }
+    return t("onboarding.rehaul.localSetup.description.dictation");
+  };
+
   return (
     <section className={CARD_CLASS}>
-      <ComputerCard profile={plan.profile} />
+      <ComputerCard profile={activePlan.profile} />
+
+      {dictationOptions.length > 1 && (
+        <div
+          data-local-setup-dictation-chooser=""
+          role="radiogroup"
+          aria-label={t("onboarding.rehaul.localSetup.dictationChooser.heading")}
+          className={`mt-3.5 ${PANEL_CLASS} p-2`}
+        >
+          <p className="px-1.5 pb-1.5 text-xs font-medium text-[var(--onboarding-text-tertiary)]">
+            {t("onboarding.rehaul.localSetup.dictationChooser.heading")}
+          </p>
+          <div className="space-y-1">
+            {dictationOptions.map((option) => {
+              const effectiveOption =
+                option.download.kind === "tinyasr" && option.label !== "unavailable"
+                  ? buildTinyASRRow(tinyLang)
+                  : option;
+              const isSelected = selectedOption?.modelId === effectiveOption.modelId;
+              const isDownloaded = onDisk.includes(localSetupItemKey(effectiveOption.download));
+              return (
+                <div
+                  key={option.modelId}
+                  className={`rounded-xl border transition-colors ${
+                    isSelected
+                      ? "border-[var(--onboarding-accent)] bg-[var(--onboarding-surface)]"
+                      : "border-transparent hover:bg-[var(--onboarding-surface)]/60"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    disabled={downloads.started}
+                    data-dictation-option={option.modelId}
+                    onClick={() => setSelectedDictationId(option.modelId)}
+                    className="flex w-full cursor-pointer items-center gap-2.5 px-2.5 py-2 text-start disabled:cursor-default disabled:opacity-75"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${
+                        isSelected
+                          ? "border-[var(--onboarding-accent)] bg-[var(--onboarding-accent)]"
+                          : "border-[var(--onboarding-control-border)]"
+                      }`}
+                    >
+                      {isSelected && <span className="size-1.5 rounded-full bg-white" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5 text-sm font-medium text-[var(--onboarding-text-primary)]">
+                        <span className="truncate">{effectiveOption.modelName}</span>
+                        <span className="shrink-0 text-xs font-normal tabular-nums text-[var(--onboarding-text-secondary)]">
+                          · {rowSizeLabel(effectiveOption, null)}
+                        </span>
+                        {isDownloaded && (
+                          <Check
+                            className="size-3.5 shrink-0 text-[var(--onboarding-success)]"
+                            aria-label={t("onboarding.rehaul.localSetup.downloaded")}
+                          />
+                        )}
+                      </span>
+                      <span className="block truncate text-xs text-[var(--onboarding-text-secondary)]">
+                        {optionDescription(option)}
+                      </span>
+                    </span>
+                  </button>
+                  {option.download.kind === "tinyasr" && isSelected && (
+                    <div className="flex items-center gap-1.5 px-9 pb-2">
+                      {TINY_ASR_LANG_OPTIONS.map((code) => {
+                        const langActive = tinyLang === code;
+                        const langInstalled = onDisk.includes(
+                          localSetupItemKey({ kind: "tinyasr", id: code })
+                        );
+                        return (
+                          <button
+                            key={code}
+                            type="button"
+                            disabled={downloads.started}
+                            data-tinyasr-lang={code}
+                            aria-pressed={langActive}
+                            onClick={() => setTinyLang(code)}
+                            className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium uppercase transition-colors disabled:cursor-default disabled:opacity-75 ${
+                              langActive
+                                ? "border-[var(--onboarding-accent)] bg-[var(--onboarding-accent)] text-[var(--onboarding-accent-foreground)]"
+                                : "border-[var(--onboarding-control-border)] text-[var(--onboarding-text-secondary)] hover:bg-[var(--onboarding-surface-hover)]"
+                            }`}
+                          >
+                            {code}
+                            {langInstalled ? " ✓" : ""}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className={`mt-3.5 ${PANEL_CLASS}`}>
-        {plan.rows.map((planRow) => {
+        {activePlan.rows.map((planRow) => {
           const row =
             planRow.id === "dictation" && completedRetiredDictation
               ? completedRetiredDictation
@@ -564,7 +700,7 @@ export function LocalSetupStep({
               progress={downloads.rows[row.id]}
               started={downloads.started}
               switchable={row.id !== "dictation"}
-              cloudAllowed={plan.cloudAllowed}
+              cloudAllowed={activePlan.cloudAllowed}
               onToggle={() => row.id !== "dictation" && toggle(row.id)}
               onRetry={() => downloads.retry(row.id)}
             />
@@ -596,7 +732,7 @@ export function LocalSetupStep({
             t("onboarding.rehaul.localSetup.button.download")
           )}
         </Button>
-        {plan.cloudAllowed && onUseCloud && (
+        {activePlan.cloudAllowed && onUseCloud && (
           <button
             type="button"
             data-local-setup-use-cloud=""

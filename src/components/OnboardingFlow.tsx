@@ -807,11 +807,12 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   );
 
   // The local setup step owns its forward action: its Proceed finishes onboarding,
-  // writing the settings for the switches the user left on as it does.
+  // writing the settings for the chosen dictation model and switches as it does.
   const proceedLocalSetup = useCallback(
-    async (handOff: () => LocalSetupHandOff) => {
-      if (!localSetupPlan) return;
-      await proceedWithLocalSetup(localSetupPlan, handOff, (beforeComplete) =>
+    async (handOff: () => LocalSetupHandOff, selectedPlan?: LocalSetupPlan) => {
+      const planToApply = selectedPlan ?? localSetupPlan;
+      if (!planToApply) return;
+      await proceedWithLocalSetup(planToApply, handOff, (beforeComplete) =>
         finalizeOnboarding("local", beforeComplete)
       );
     },
@@ -1034,6 +1035,7 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                       // hotkey the guest route exists to guarantee (see flow.ts).
                       setReturnedToAuth(false);
                       setAuthPath("guest");
+                      setSetupMode("local");
                       goTo("permissions");
                     }
               }
@@ -1445,8 +1447,7 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             {localSetupPlan ? (
               <LocalSetupStep
                 plan={localSetupPlan}
-                onProceed={(handOff) => void proceedLocalSetup(handOff)}
-                onUseCloud={requestCloudSetup}
+                onProceed={(handOff, selectedPlan) => void proceedLocalSetup(handOff, selectedPlan)}
               />
             ) : (
               <LocalSetupStepPlaceholder

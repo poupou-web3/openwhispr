@@ -292,96 +292,13 @@ export default function SetupChoiceStep({
     <div className="mx-auto mt-4 flex w-full flex-col items-center gap-3">
       {!localAllowed && <LocalModelPolicyNotice scope="transcription" hasSupportedModel={false} />}
       <div className="onboarding-stagger flex items-stretch justify-center gap-3.5">
-        {cloudAllowed && (
+        {localAllowed && (
           <SetupCard featured>
             <div
               className="pointer-events-none absolute inset-x-0 bottom-0 h-[196px] bg-gradient-to-t from-[color-mix(in_srgb,var(--onboarding-accent)_9%,transparent)] to-transparent"
               aria-hidden="true"
             />
             <div className="relative z-10 flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <span className={BRAND_BADGE_CLASS}>
-                  <BrandMark className="size-6" />
-                </span>
-                <span className="rounded-[47px] bg-[var(--onboarding-accent)] px-[9px] py-1 text-[10px] font-medium leading-[1.4] text-[var(--onboarding-accent-foreground)]">
-                  {t("common.recommended")}
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <h2 className="onboarding-card-title truncate text-[var(--onboarding-text-primary)]">
-                  {t("onboarding.rehaul.setupChoice.cloud.title")}
-                </h2>
-                <p className="truncate text-[13px] leading-[1.4] text-[var(--onboarding-text-secondary)]">
-                  {t("onboarding.rehaul.setupChoice.cloud.description")}
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2.5">
-                <ul className="flex flex-col gap-1.5">
-                  <PointRow kind="pro" accent tabular>
-                    {cloudAccuracyLine}
-                  </PointRow>
-                  <PointRow kind="pro" accent>
-                    {t(
-                      agentAllowed
-                        ? "onboarding.rehaul.setupChoice.cloud.features.assistant"
-                        : "onboarding.rehaul.setupChoice.cloud.features.screenAware"
-                    )}
-                  </PointRow>
-                  <PointRow kind="pro" accent>
-                    {t("onboarding.rehaul.setupChoice.cloud.features.fast")}
-                  </PointRow>
-                  <PointRow kind="pro" accent>
-                    {t("onboarding.rehaul.setupChoice.cloud.features.sync")}
-                  </PointRow>
-                  <PointRow kind="pro" accent>
-                    {t("onboarding.rehaul.setupChoice.cloud.features.privacy")}
-                  </PointRow>
-                </ul>
-
-                <div className="border-t border-[color-mix(in_srgb,var(--onboarding-accent)_18%,var(--onboarding-control-border))] pt-2.5">
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--onboarding-accent)]">
-                    {t("onboarding.rehaul.setupChoice.cloud.freePlan.heading")}
-                  </p>
-                  <ul className="mt-1.5 flex flex-col gap-1.5 text-xs leading-[1.4] text-[var(--onboarding-text-primary)] tabular-nums">
-                    <li className="flex items-center gap-2">
-                      <AudioLines
-                        className="size-3.5 shrink-0 text-[var(--onboarding-accent)]"
-                        strokeWidth={2}
-                      />
-                      <span className="min-w-0 truncate">
-                        {t("onboarding.rehaul.setupChoice.cloud.freePlan.dictation")}
-                      </span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <Video
-                        className="size-3.5 shrink-0 text-[var(--onboarding-accent)]"
-                        strokeWidth={2}
-                      />
-                      <span className="min-w-0 truncate">
-                        {t("onboarding.rehaul.setupChoice.cloud.freePlan.meetings")}
-                      </span>
-                    </li>
-                  </ul>
-                </div>
-              </div>
-            </div>
-            <CardAction
-              brand
-              caption={t("onboarding.rehaul.setupChoice.cloud.noCardRequired")}
-              onClick={chooseCloud}
-            >
-              {isSignedIn
-                ? t("onboarding.rehaul.setupChoice.cloud.continue")
-                : t("onboarding.rehaul.setupChoice.cloud.signIn")}
-            </CardAction>
-          </SetupCard>
-        )}
-
-        {localAllowed && (
-          <SetupCard>
-            <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <span className="flex -space-x-2">
                   {LOCAL_ASR_ORGANIZATIONS.map(({ id }) =>
@@ -415,8 +332,8 @@ export default function SetupChoiceStep({
                     )
                   )}
                 </span>
-                <span className="rounded-[47px] bg-[var(--onboarding-surface-tertiary)] px-[9px] py-1 text-[10px] font-medium leading-[1.4] text-[var(--onboarding-text-primary)]">
-                  {t("onboarding.rehaul.setupChoice.local.badge")}
+                <span className="rounded-[47px] bg-[var(--onboarding-accent)] px-[9px] py-1 text-[10px] font-medium leading-[1.4] text-[var(--onboarding-accent-foreground)]">
+                  {t("common.recommended")}
                 </span>
               </div>
 
@@ -431,21 +348,21 @@ export default function SetupChoiceStep({
 
               <div className="flex flex-col gap-2.5">
                 <ul className="flex flex-col gap-1.5">
-                  <PointRow kind="pro">
+                  <PointRow kind="pro" accent>
                     {t("onboarding.rehaul.setupChoice.local.features.free")}
                   </PointRow>
-                  <PointRow kind="pro">
+                  <PointRow kind="pro" accent>
                     {t("onboarding.rehaul.setupChoice.local.features.flagshipModels")}
                   </PointRow>
-                  <PointRow kind="pro">
+                  <PointRow kind="pro" accent>
                     {t("onboarding.rehaul.setupChoice.local.features.device")}
                   </PointRow>
-                  <PointRow kind="pro">
+                  <PointRow kind="pro" accent>
                     {t("onboarding.rehaul.setupChoice.local.features.offline")}
                   </PointRow>
                 </ul>
 
-                <div className="border-t border-[var(--onboarding-control-border)] pt-2.5">
+                <div className="border-t border-[color-mix(in_srgb,var(--onboarding-accent)_18%,var(--onboarding-control-border))] pt-2.5">
                   <ul className="flex flex-col gap-1.5">
                     <PointRow kind="tradeoff">
                       {t(
@@ -469,8 +386,87 @@ export default function SetupChoiceStep({
                 </div>
               </div>
             </div>
-            <CardAction onClick={() => onSelect("local")}>
+            <CardAction brand onClick={() => onSelect("local")}>
               {t("onboarding.rehaul.setupChoice.local.download")}
+            </CardAction>
+          </SetupCard>
+        )}
+
+        {cloudAllowed && (
+          <SetupCard>
+            <div className="relative z-10 flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <span className={BRAND_BADGE_CLASS}>
+                  <BrandMark className="size-6" />
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <h2 className="onboarding-card-title truncate text-[var(--onboarding-text-primary)]">
+                  {t("onboarding.rehaul.setupChoice.cloud.title")}
+                </h2>
+                <p className="truncate text-[13px] leading-[1.4] text-[var(--onboarding-text-secondary)]">
+                  {t("onboarding.rehaul.setupChoice.cloud.description")}
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                <ul className="flex flex-col gap-1.5">
+                  <PointRow kind="pro" tabular>
+                    {cloudAccuracyLine}
+                  </PointRow>
+                  <PointRow kind="pro">
+                    {t(
+                      agentAllowed
+                        ? "onboarding.rehaul.setupChoice.cloud.features.assistant"
+                        : "onboarding.rehaul.setupChoice.cloud.features.screenAware"
+                    )}
+                  </PointRow>
+                  <PointRow kind="pro">
+                    {t("onboarding.rehaul.setupChoice.cloud.features.fast")}
+                  </PointRow>
+                  <PointRow kind="pro">
+                    {t("onboarding.rehaul.setupChoice.cloud.features.sync")}
+                  </PointRow>
+                  <PointRow kind="pro">
+                    {t("onboarding.rehaul.setupChoice.cloud.features.privacy")}
+                  </PointRow>
+                </ul>
+
+                <div className="border-t border-[var(--onboarding-control-border)] pt-2.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--onboarding-text-tertiary)]">
+                    {t("onboarding.rehaul.setupChoice.cloud.freePlan.heading")}
+                  </p>
+                  <ul className="mt-1.5 flex flex-col gap-1.5 text-xs leading-[1.4] text-[var(--onboarding-text-primary)] tabular-nums">
+                    <li className="flex items-center gap-2">
+                      <AudioLines
+                        className="size-3.5 shrink-0 text-[var(--onboarding-text-secondary)]"
+                        strokeWidth={2}
+                      />
+                      <span className="min-w-0 truncate">
+                        {t("onboarding.rehaul.setupChoice.cloud.freePlan.dictation")}
+                      </span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Video
+                        className="size-3.5 shrink-0 text-[var(--onboarding-text-secondary)]"
+                        strokeWidth={2}
+                      />
+                      <span className="min-w-0 truncate">
+                        {t("onboarding.rehaul.setupChoice.cloud.freePlan.meetings")}
+                      </span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+            <CardAction
+              caption={t("onboarding.rehaul.setupChoice.cloud.noCardRequired")}
+              onClick={chooseCloud}
+            >
+              {isSignedIn
+                ? t("onboarding.rehaul.setupChoice.cloud.continue")
+                : t("onboarding.rehaul.setupChoice.cloud.signIn")}
             </CardAction>
           </SetupCard>
         )}
