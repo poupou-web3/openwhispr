@@ -50,6 +50,22 @@ function run(command, args, extraEnv = {}) {
   });
 }
 
+function runWithRetry(command, args, attempts = 3) {
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      run(command, args);
+      return;
+    } catch (err) {
+      if (attempt === attempts) throw err;
+      const delayMs = attempt * 2000;
+      console.warn(
+        `[build-mac-local] Attempt ${attempt}/${attempts} failed for ${command} ${args.join(" ")}; retrying in ${delayMs}ms...`
+      );
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+    }
+  }
+}
+
 if (process.platform !== "darwin" || process.arch !== "arm64") {
   console.error(
     `build-mac-local: requires Apple Silicon macOS (darwin/arm64), got ${process.platform}/${process.arch}`
@@ -71,7 +87,7 @@ if (compileOnly) {
 
 for (const script of MAC_DOWNLOAD_SCRIPTS) {
   console.log(`[build-mac-local] npm run ${script}`);
-  run("npm", ["run", script]);
+  runWithRetry("npm", ["run", script]);
 }
 
 console.log("[build-mac-local] npm run build:renderer");
