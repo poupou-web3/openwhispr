@@ -85,7 +85,7 @@ export async function readLocalSetupInventory(packId: string | undefined): Promi
     window.electronAPI?.tinyASRManage?.("status", "fr").catch(() => undefined),
   ]);
   const keys: string[] = [];
-  for (const lang of ["fr", "en", "es"] as const) {
+  for (const lang of ["fr", "en", "es", "auto"] as const) {
     if (tinyStatus?.remainingMB && (tinyStatus.remainingMB[lang] ?? 1) === 0) {
       keys.push(localSetupItemKey({ kind: "tinyasr", id: lang }));
     }

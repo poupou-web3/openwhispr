@@ -74,7 +74,7 @@ const signedIn = {
   user: { name: "Chad Piha", email: "chad@example.com", image: null },
 };
 
-test("the menu holds the account's own actions, ending with Sign out", async (t) => {
+test("the menu holds only Account and Sign out (no billing, referrals, or Pro badge)", async (t) => {
   const { render, opened } = await loadProfileMenu(t);
 
   render(signedIn);
@@ -83,20 +83,18 @@ test("the menu holds the account's own actions, ending with Sign out", async (t)
 
   assert.deepEqual(labels, [
     "settingsModal.sections.account.label",
-    "settingsModal.sections.plansBilling.label",
-    "sidebar.referral",
     "settingsPage.account.signOut.signOut",
   ]);
-  assert.deepEqual(opened, ["account", "plansBilling", "referrals", "sign out"]);
+  assert.deepEqual(opened, ["account", "sign out"]);
 });
 
-test("the header names the plan once it is known", async (t) => {
+test("the header hides paid plan badges", async (t) => {
   const { render } = await loadProfileMenu(t);
 
   assert.doesNotMatch(render(signedIn), />Pro</);
 
   globalThis.__planLabel = "Pro";
-  assert.match(render(signedIn), />Pro</);
+  assert.doesNotMatch(render(signedIn), />Pro</);
 });
 
 test("an account presented offline says so in place of the plan", async (t) => {

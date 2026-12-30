@@ -9,13 +9,20 @@ const path = require("path");
 const projectRoot = path.resolve(__dirname, "..");
 const assetsCarPath = path.join(projectRoot, "src", "assets", "Assets.car");
 const appBundlePath = path.join(projectRoot, "dist", "mac-arm64", "OpenWhispr.app");
-const tinyAsrHelperPath = path.join(
-  appBundlePath,
-  "Contents",
-  "Resources",
-  "bin",
-  "tinyasr-helper"
-);
+const binDir = path.join(appBundlePath, "Contents", "Resources", "bin");
+const REQUIRED_PACKAGED_BINARIES = [
+  "tinyasr-helper",
+  "whisper-server-darwin-arm64",
+  "sherpa-onnx-ws-darwin-arm64",
+  path.join("llama", "llama-server-darwin-arm64"),
+];
+
+const MAC_DOWNLOAD_SCRIPTS = [
+  "download:whisper-cpp",
+  "download:sherpa-onnx",
+  "download:llama-server",
+  "download:whisper-vad-model",
+];
 
 const MAC_COMPILE_SCRIPTS = [
   "compile:tinyasr",
@@ -62,6 +69,11 @@ if (compileOnly) {
   process.exit(0);
 }
 
+for (const script of MAC_DOWNLOAD_SCRIPTS) {
+  console.log(`[build-mac-local] npm run ${script}`);
+  run("npm", ["run", script]);
+}
+
 console.log("[build-mac-local] npm run build:renderer");
 run("npm", ["run", "build:renderer"]);
 
@@ -84,9 +96,12 @@ if (!fs.existsSync(assetsCarPath)) {
 console.log(`[build-mac-local] npx ${builderArgs.join(" ")}`);
 run("npx", builderArgs, { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
 
-if (!fs.existsSync(tinyAsrHelperPath)) {
-  console.error(`[build-mac-local] Missing packaged helper: ${tinyAsrHelperPath}`);
-  process.exit(1);
+for (const relPath of REQUIRED_PACKAGED_BINARIES) {
+  const fullPath = path.join(binDir, relPath);
+  if (!fs.existsSync(fullPath)) {
+    console.error(`[build-mac-local] Missing packaged helper: ${fullPath}`);
+    process.exit(1);
+  }
 }
 
 console.log(`[build-mac-local] Built unsigned Apple Silicon app: ${appBundlePath}`);

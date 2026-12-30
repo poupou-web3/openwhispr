@@ -90,8 +90,7 @@ export function buildSettingsNav({
   hasWorkspace,
   canManageSettings,
 }: SettingsNavInput): SettingsNavEntry[] {
-  // A workspace has one plan, so Plan & Billing sits with the workspace once signed in; signed
-  // out there is no workspace, and it stays under Account.
+  // Personal & offline-first fork: Plan & Billing is hidden from Settings navigation.
   const workspace: SettingsNavEntry[] = !isSignedIn
     ? []
     : [
@@ -102,7 +101,6 @@ export function buildSettingsNav({
               { id: "workspaceTeamspaces", group: "workspace" },
             ] as const)
           : []),
-        { id: "plansBilling", group: "workspace" },
         ...(hasWorkspace && canManageSettings
           ? [{ id: "workspaceDeveloper", group: "workspace" } as const]
           : []),
@@ -113,7 +111,6 @@ export function buildSettingsNav({
     { id: "general", group: "account" },
     { id: "toneStyle", group: "account" },
     { id: "hotkeys", group: "account" },
-    ...(isSignedIn ? [] : [{ id: "plansBilling", group: "account" } as const]),
     ...workspace,
     { id: "speechToText", group: "aiModels" },
     { id: "llms", group: "aiModels" },
@@ -137,7 +134,7 @@ export function resolveSettingsSection(
 ): SettingsSectionType {
   if (!requested) return "account";
   if (isPlansBillingTarget(requested)) {
-    return available.some((entry) => entry.id === "plansBilling") ? "plansBilling" : "account";
+    return "account";
   }
   const section = SECTION_ALIASES[requested] ?? requested;
   if (available.some((entry) => entry.id === section)) return section as SettingsSectionType;

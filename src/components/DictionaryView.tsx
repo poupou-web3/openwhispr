@@ -165,8 +165,8 @@ const sameWord = (left: string, right: string): boolean =>
   dictionaryWordKey(left) === dictionaryWordKey(right);
 
 interface DictionaryViewProps {
-  // Opens Plans & Billing from a Shared list's upsell.
-  onUpgrade: () => void;
+  // Optional compatibility prop (paid upsells are hidden in the offline fork).
+  onUpgrade?: () => void;
   // Highlights the add input and Add button when arriving from Explore OpenWhispr.
   guided?: boolean;
 }
@@ -190,7 +190,7 @@ export default function DictionaryView({
 }
 
 function DictionaryPage({
-  onUpgrade,
+  onUpgrade: _onUpgrade,
   guided = false,
   listsOwner,
 }: DictionaryViewProps & { listsOwner: number }): ReactElement {
@@ -932,26 +932,8 @@ function DictionaryPage({
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto">
         <div className={cn(PAGE_CONTENT_WIDTH_CLASS, "px-6 pt-4", guided ? "pb-20" : "pb-5")}>
           <div className="flex min-w-0 flex-1 flex-col gap-3">
-            {lockedAccess && !readOnlyList ? (
-              <SharedDictionaryLocked
-                access={lockedAccess}
-                workspaceName={workspaceName}
-                scopes={scopes}
-                canManage={canManage}
-                onUpgrade={onUpgrade}
-              />
-            ) : (
-              <>
-                {lockedAccess && (
-                  <SharedDictionaryUpsell
-                    access={lockedAccess}
-                    workspaceName={workspaceName}
-                    scopes={scopes}
-                    canManage={canManage}
-                    onUpgrade={onUpgrade}
-                  />
-                )}
-                <DictionaryAddField
+            <>
+              <DictionaryAddField
                   // A read-only list's field names that list, though nothing can be added to it.
                   target={readOnlyTarget ? readOnlyTarget.target : addTarget}
                   targets={readOnlyTarget ? [readOnlyTarget] : addTargets}
@@ -1113,7 +1095,6 @@ function DictionaryPage({
                   </div>
                 )}
               </>
-            )}
 
             {/* ─── Provider notices ─── */}
             {remoteIgnoredNotice ? (

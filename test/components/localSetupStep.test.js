@@ -110,6 +110,7 @@ function makeApi({
       fr: installed.has("fr") ? 0 : 34,
       en: installed.has("en") ? 0 : 34,
       es: installed.has("es") ? 0 : 34,
+      auto: installed.has("auto") ? 0 : 4,
     };
   };
   const api = {
@@ -335,6 +336,12 @@ async function mount(
     assert.ok(match, "the foot line is on screen");
     return match.textContent;
   };
+  const selectOnlyOption = async (modelId) => {
+    await click(option(modelId));
+    if (modelId !== TINY_EN && option(TINY_EN).attributes["aria-checked"] === "true") {
+      await click(option(TINY_EN));
+    }
+  };
   return {
     container,
     plan,
@@ -353,6 +360,7 @@ async function mount(
     handOffs,
     row,
     option,
+    selectOnlyOption,
     tinyLangButton,
     switchOf,
     button,
@@ -424,9 +432,10 @@ test("LocalSetupStep hides the Cloud escape hatch when onUseCloud is omitted", a
   assert.equal(s.useCloudButton(), undefined);
 });
 
-test("switching TinyASR language to FR downloads FR pack and passes tinyasr-fr plan on Proceed", async (t) => {
+test("switching TinyASR language to FR only downloads FR pack and passes tinyasr-fr plan on Proceed", async (t) => {
   const s = await mount(t);
   await s.click(s.tinyLangButton("fr"));
+  await s.click(s.tinyLangButton("en"));
   assert.equal(s.tinyLangButton("fr").attributes["aria-pressed"], "true");
   assert.equal(s.tinyLangButton("en").attributes["aria-pressed"], "false");
 
@@ -436,13 +445,69 @@ test("switching TinyASR language to FR downloads FR pack and passes tinyasr-fr p
     [{ action: "install", language: "fr" }]
   );
   assert.ok(isDisabled(s.button()));
-  await s.finish(TINY_FR, { ok: true, remainingMB: { fr: 0, en: 34, es: 34 } });
+  await s.finish(TINY_FR, { ok: true, remainingMB: { fr: 0, en: 34, es: 34, auto: 4 } });
 
   assert.equal(ticks(s.row("dictation")).length, 1);
   assert.match(s.button().textContent, /button\.proceed$/);
   await s.click(s.button());
   assert.deepEqual(s.proceeded, [{ ready: ALL_OFF, pending: [] }]);
   assert.equal(s.selectedPlans[0].rows.find((r) => r.id === "dictation").modelId, TINY_FR);
+});
+
+test("multi-select TinyASR FR + EN installs fr, en, and auto (TinyLID) and sets tinyasr-auto", async (t) => {
+  const s = await mount(t);
+  await s.click(s.tinyLangButton("fr"));
+  assert.equal(s.tinyLangButton("fr").attributes["aria-pressed"], "true");
+  assert.equal(s.tinyLangButton("en").attributes["aria-pressed"], "true");
+  assert.ok(
+    elements(s.container, (node) => node.attributes["data-tinyasr-auto-badge"] != null).length === 1
+  );
+
+  // Attempting to uncheck the last remaining language is ignored.
+  await s.click(s.tinyLangButton("fr"));
+  assert.equal(s.tinyLangButton("en").attributes["aria-pressed"], "true");
+  await s.click(s.tinyLangButton("en"));
+  assert.equal(s.tinyLangButton("en").attributes["aria-pressed"], "true");
+  await s.click(s.tinyLangButton("fr"));
+
+  await s.click(s.button());
+  await s.finish(TINY_FR, { ok: true, remainingMB: { fr: 0, en: 34, es: 34, auto: 4 } });
+  await s.finish(TINY_EN, { ok: true, remainingMB: { fr: 0, en: 0, es: 34, auto: 4 } });
+  await s.finish("tinyasr-auto", { ok: true, remainingMB: { fr: 0, en: 0, es: 34, auto: 0 } });
+  assert.deepEqual(
+    s.calls.tinyasr.filter((c) => c.action === "install"),
+    [
+      { action: "install", language: "fr" },
+      { action: "install", language: "en" },
+      { action: "install", language: "auto" },
+    ]
+  );
+  await s.click(s.button());
+  assert.equal(s.selectedPlans[0].rows.find((r) => r.id === "dictation").modelId, "tinyasr-auto");
+});
+
+test("multi-select TinyASR + Cohere Nano downloads both and passes both in selectedDictationRows", async (t) => {
+  const s = await mount(t);
+  await s.click(s.option(COHERE));
+  assert.equal(s.option(TINY_EN).attributes["aria-checked"], "true");
+  assert.equal(s.option(COHERE).attributes["aria-checked"], "true");
+
+  await s.click(s.button());
+  await s.finish(TINY_EN, { ok: true, remainingMB: { fr: 34, en: 0, es: 34, auto: 4 } });
+  assert.deepEqual(s.calls.parakeet, [COHERE]);
+  await s.finish(COHERE);
+  await s.click(s.button());
+  assert.deepEqual(
+    s.selectedPlans[0].selectedDictationRows.map((r) => r.modelId),
+    [TINY_EN, COHERE]
+  );
+});
+
+test("cannot uncheck the last remaining dictation option", async (t) => {
+  const s = await mount(t);
+  assert.equal(s.option(TINY_EN).attributes["aria-checked"], "true");
+  await s.click(s.option(TINY_EN));
+  assert.equal(s.option(TINY_EN).attributes["aria-checked"], "true");
 });
 
 test("installed TinyASR FR pack shows check mark and enables Proceed immediately when selected", async (t) => {
@@ -452,6 +517,7 @@ test("installed TinyASR FR pack shows check mark and enables Proceed immediately
   assert.match(s.button().textContent, /button\.download$/);
 
   await s.click(s.tinyLangButton("fr"));
+  await s.click(s.tinyLangButton("en"));
   assert.match(s.button().textContent, /button\.proceed$/);
   await s.click(s.button());
   assert.deepEqual(s.proceeded, [{ ready: ALL_OFF, pending: [] }]);
@@ -460,8 +526,9 @@ test("installed TinyASR FR pack shows check mark and enables Proceed immediately
 
 test("choosing Cohere Nano downloads it and passes it on Proceed", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(COHERE));
+  await s.selectOnlyOption(COHERE);
   assert.equal(s.option(COHERE).attributes["aria-checked"], "true");
+  assert.equal(s.option(TINY_EN).attributes["aria-checked"], "false");
   assert.ok(s.row("dictation").textContent.includes("Cohere"));
   await s.click(s.button());
   assert.deepEqual(s.calls.parakeet, [COHERE]);
@@ -472,8 +539,9 @@ test("choosing Cohere Nano downloads it and passes it on Proceed", async (t) => 
 
 test("choosing Ribbon 1 downloads it and passes it on Proceed", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   assert.equal(s.option(RIBBON).attributes["aria-checked"], "true");
+  assert.equal(s.option(TINY_EN).attributes["aria-checked"], "false");
   assert.ok(s.row("dictation").textContent.includes("Ribbon 1"));
   await s.click(s.button());
   assert.deepEqual(s.calls.parakeet, [RIBBON]);
@@ -571,7 +639,7 @@ test("switching cleanup on and off toggles opacity and queue inclusion", async (
 
 test("downloading greys the button and locks the cleanup switch", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
 
@@ -594,7 +662,7 @@ test("downloading greys the button and locks the cleanup switch", async (t) => {
 
 test("Proceed opens once dictation is done; every row done hands nothing on", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   assert.match(s.button().textContent, /button\.downloading/);
@@ -616,7 +684,7 @@ test("Proceed opens once dictation is done; every row done hands nothing on", as
 
 test("Proceed mid-download hands cleanup to the background, which finishes it", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   await s.finish(RIBBON);
@@ -654,7 +722,7 @@ test("a model on disk is ready at Proceed even while its graphics pack downloads
 
 test("a failed dictation says why Proceed is locked and what to do, out loud", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   await s.finish(RIBBON, { success: false, error: "getaddrinfo ENOTFOUND", code: "ENOTFOUND" });
@@ -695,7 +763,7 @@ test("dictation the organization's models can't run here locks the step and says
 
 test("a failed cleanup row says why, offers Retry, and stays off at Proceed", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   await s.finish(RIBBON);
@@ -729,7 +797,7 @@ test("a failed cleanup row says why, offers Retry, and stays off at Proceed", as
 
 test("a failed dictation keeps Proceed locked and says why", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.button());
   await s.finish(RIBBON, { success: false, code: "EXTRACTION_FAILED", error: "bad archive" });
 
@@ -743,7 +811,7 @@ test("a failed dictation keeps Proceed locked and says why", async (t) => {
 
 test("a failure the download gave no reason for reads as a generic line", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   await s.finish(RIBBON);
@@ -777,7 +845,7 @@ test("joining a transfer already under way ends as done when it completes", asyn
     sequence: 5,
   };
   const s = await mount(t, { active: [resumed] });
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   assert.deepEqual(s.calls.parakeet, [], "the running transfer is joined, not restarted");
@@ -794,7 +862,7 @@ test("enabling cleanup with insufficient space overflows without trimming", asyn
   const need = optionBytes(probe, RIBBON) * 2.5;
   const availableBytes = need + 0.2e9;
   const s = await mount(t, { availableBytes });
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
 
   assert.equal(s.switchOf("cleanup").attributes["aria-checked"], "false");
   assert.match(s.button().textContent, /button\.download$/);
@@ -812,7 +880,7 @@ test("no space for dictation disables the button", async (t) => {
   const ribbonNeed = optionBytes(probe, RIBBON) * 2.5;
   const availableBytes = ribbonNeed - 0.1e9;
   const s = await mount(t, { availableBytes, profile: mac({ name: null }) });
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
 
   assert.match(s.button().textContent, /button\.noSpace$/);
   assert.ok(isDisabled(s.button()));
@@ -854,7 +922,7 @@ test("returning with dictation on disk: cleanup fits in what is left when turned
 
 test("unmount cancels the active item and starts nothing else", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.button());
   assert.deepEqual(s.calls.parakeet, [RIBBON]);
   await s.unmount();
@@ -865,7 +933,7 @@ test("unmount cancels the active item and starts nothing else", async (t) => {
 
 test("Back keeps the tray claim until the transfer settles, so late errors stay out", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.button());
   await s.unmount();
   const claimed = (now) => s.claims.isLocalSetupDownload("parakeet", RIBBON, now);
@@ -879,7 +947,7 @@ test("Back keeps the tray claim until the transfer settles, so late errors stay 
 
 test("Retry, the pie and the tick name what they show", async (t) => {
   const s = await mount(t);
-  await s.click(s.option(RIBBON));
+  await s.selectOnlyOption(RIBBON);
   await s.click(s.switchOf("cleanup"));
   await s.click(s.button());
   const [pie] = elements(s.row("dictation"), (n) => n.attributes.role === "progressbar");
@@ -1057,7 +1125,7 @@ for (const scenario of [
 ]) {
   test(`a completed transfer handles a plan update to ${scenario.name}`, async (t) => {
     const s = await mount(t);
-    await s.click(s.option(RIBBON));
+    await s.selectOnlyOption(RIBBON);
     await s.click(s.button());
     const updated = replaceDictationRow(s.plan, (row) => ({
       ...row,

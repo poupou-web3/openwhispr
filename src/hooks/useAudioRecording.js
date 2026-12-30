@@ -355,26 +355,7 @@ export const useAudioRecording = (toast, options = {}) => {
     return true;
   }, [settleTransform]);
 
-  // Every weekly Cloud limit pill: a notice rather than a failure, offering the
-  // limit dialog where the user is in place of a Retry the limit would refuse.
-  const showCloudLimitPill = useCallback(
-    (description) => {
-      dictationErrorGenerationRef.current += 1;
-      toast({
-        title: t("upgradePrompt.weeklyLimit"),
-        description,
-        variant: "default",
-        presentation: "dictation-error",
-        actions: [
-          {
-            label: t("hooks.audioRecording.errorActions.upgrade"),
-            onClick: () => void window.electronAPI?.openSettingsSection?.(UPGRADE_PROMPT_TARGET),
-          },
-        ],
-      });
-    },
-    [t, toast]
-  );
+  const showCloudLimitPill = useCallback((_description) => {}, []);
 
   // A replacement manager is idle even if its predecessor is still stopping
   // the shared provider. Apply the same guard to warmup, preparation and start.

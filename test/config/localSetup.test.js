@@ -834,3 +834,55 @@ test("catalog retirement never overrides an organization block", async (t) => {
   assert.equal(row(blocked, "dictation").label, "unavailable");
   assert.equal(row(blocked, "dictation").reason, "organization");
 });
+
+test("buildTinyASRSelectionRow deduplicates EN+ES and appends TinyLID for multi-language", async () => {
+  const {
+    buildTinyASRSelectionRow,
+    TINY_ASR_ONBOARDING_BYTES,
+    TINY_ASR_PACK_BYTES,
+    TINY_ASR_LID_BYTES,
+    rowSizeLabel,
+  } = await load();
+
+  const single = buildTinyASRSelectionRow(["fr"]);
+  assert.equal(single.modelId, "tinyasr-fr");
+  assert.equal(single.download.id, "fr");
+  assert.equal(single.download.bytes, TINY_ASR_ONBOARDING_BYTES);
+  assert.equal(single.extraDownloads, undefined);
+  assert.equal(rowSizeLabel(single, null), "~34 MB");
+
+  const enEs = buildTinyASRSelectionRow(["es", "en"]);
+  assert.equal(enEs.modelId, "tinyasr-auto");
+  assert.deepEqual(enEs.tinyASRLanguages, ["en", "es"]);
+  assert.deepEqual(enEs.download, { kind: "tinyasr", id: "en", bytes: TINY_ASR_ONBOARDING_BYTES });
+  assert.deepEqual(enEs.extraDownloads, [{ kind: "tinyasr", id: "auto", bytes: TINY_ASR_LID_BYTES }]);
+  assert.equal(rowSizeLabel(enEs, null), "~38 MB");
+
+  const frEn = buildTinyASRSelectionRow(["en", "fr"]);
+  assert.equal(frEn.modelId, "tinyasr-auto");
+  assert.deepEqual(frEn.tinyASRLanguages, ["fr", "en"]);
+  assert.deepEqual(frEn.download, { kind: "tinyasr", id: "fr", bytes: TINY_ASR_ONBOARDING_BYTES });
+  assert.deepEqual(frEn.extraDownloads, [
+    { kind: "tinyasr", id: "en", bytes: TINY_ASR_PACK_BYTES },
+    { kind: "tinyasr", id: "auto", bytes: TINY_ASR_LID_BYTES },
+  ]);
+  assert.equal(rowSizeLabel(frEn, null), "~70 MB");
+});
+
+test("combineDictationRows and enabledDownloads queue multiple selected dictation models", async () => {
+  const { buildTinyASRSelectionRow, combineDictationRows, enabledDownloads } = await load();
+  const base = await plan(mac({}));
+  const tiny = buildTinyASRSelectionRow(["fr", "en"]);
+  const cohere = base.dictationOptions.find((o) => o.modelId === "cohere-transcribe-2.0-nano");
+  const combined = combineDictationRows([tiny, cohere]);
+
+  assert.equal(combined.modelName, `${tiny.modelName} + ${cohere.modelName}`);
+  const downloads = enabledDownloads(
+    { ...base, rows: base.rows.map((r) => (r.id === "dictation" ? combined : r)) },
+    { cleanup: false, assistant: false }
+  );
+  assert.deepEqual(
+    downloads.flatMap((entry) => entry.items.map((item) => `${item.kind}:${item.id}`)),
+    ["tinyasr:fr", "tinyasr:en", "tinyasr:auto", "parakeet:cohere-transcribe-2.0-nano"]
+  );
+});

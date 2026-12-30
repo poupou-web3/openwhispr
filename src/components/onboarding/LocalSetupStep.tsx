@@ -12,7 +12,8 @@ import { Check } from "../icons";
 import { AnimatedEllipsis } from "./AnimatedEllipsis";
 import { localSetupComputerName, localSetupLanguageLabel } from "./localSetupLabels";
 import {
-  buildTinyASRRow,
+  buildTinyASRSelectionRow,
+  combineDictationRows,
   defaultTinyASRLanguage,
   enabledDownloads,
   fitLocalSetupToSpace,
@@ -407,10 +408,12 @@ export function LocalSetupStep({
   const dictationOptions = useMemo(() => plan.dictationOptions ?? [], [plan.dictationOptions]);
   const defaultDictationId =
     dictationOptions[0]?.modelId ?? plan.rows.find((row) => row.id === "dictation")?.modelId ?? "";
-  const [selectedDictationId, setSelectedDictationId] = useState<string>(defaultDictationId);
-  const [tinyLang, setTinyLang] = useState<TinyASRLanguage>(() =>
-    defaultTinyASRLanguage(plan.languages)
+  const [selectedDictationIds, setSelectedDictationIds] = useState<string[]>(() =>
+    defaultDictationId ? [defaultDictationId] : []
   );
+  const [tinyLangs, setTinyLangs] = useState<TinyASRLanguage[]>(() => [
+    defaultTinyASRLanguage(plan.languages),
+  ]);
   // Switches the user set. Empty until the first flip, so the space fit may turn
   // rows off; after a flip it holds both, so the fit never overrides the user.
   const [requested, setRequested] = useState<Partial<LocalSetupSwitches>>({});
@@ -424,23 +427,63 @@ export function LocalSetupStep({
   const [onDisk, setOnDisk] = useState<string[]>([]);
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
 
-  const selectedOption = useMemo(() => {
-    const matched =
-      dictationOptions.find((option) => option.modelId === selectedDictationId) ??
-      dictationOptions[0];
-    if (!matched) return undefined;
-    return matched.download.kind === "tinyasr" && matched.label !== "unavailable"
-      ? buildTinyASRRow(tinyLang)
-      : matched;
-  }, [dictationOptions, selectedDictationId, tinyLang]);
+  const toggleDictationOption = (modelId: string): void => {
+    if (downloads.started) return;
+    setSelectedDictationIds((prev) => {
+      const activeIds = prev.filter((id) => dictationOptions.some((opt) => opt.modelId === id));
+      const base = activeIds.length > 0 ? activeIds : defaultDictationId ? [defaultDictationId] : [];
+      if (base.includes(modelId)) {
+        return base.length > 1 ? base.filter((id) => id !== modelId) : base;
+      }
+      return [...base, modelId];
+    });
+  };
+
+  const toggleTinyLang = (code: TinyASRLanguage, tinyOptionId: string): void => {
+    if (downloads.started) return;
+    setTinyLangs((prev) => {
+      if (prev.includes(code)) {
+        return prev.length > 1 ? prev.filter((item) => item !== code) : prev;
+      }
+      const next = new Set([...prev, code]);
+      return TINY_ASR_LANG_OPTIONS.filter((item) => next.has(item));
+    });
+    setSelectedDictationIds((prev) =>
+      prev.includes(tinyOptionId) ? prev : [...prev, tinyOptionId]
+    );
+  };
+
+  const resolveOption = (option: LocalSetupRow): LocalSetupRow =>
+    option.download.kind === "tinyasr" && option.label !== "unavailable"
+      ? buildTinyASRSelectionRow(tinyLangs)
+      : option;
+
+  const selectedRows = useMemo(() => {
+    if (dictationOptions.length === 0) return [];
+    const matched = dictationOptions.filter((option) =>
+      selectedDictationIds.includes(option.modelId)
+    );
+    const chosen = matched.length > 0 ? matched : [dictationOptions[0]];
+    return chosen.map((option) =>
+      option.download.kind === "tinyasr" && option.label !== "unavailable"
+        ? buildTinyASRSelectionRow(tinyLangs)
+        : option
+    );
+  }, [dictationOptions, selectedDictationIds, tinyLangs]);
+
+  const combinedDictation = useMemo(
+    () => (selectedRows.length > 0 ? combineDictationRows(selectedRows) : undefined),
+    [selectedRows]
+  );
 
   const activePlan = useMemo<LocalSetupPlan>(() => {
-    if (!selectedOption) return plan;
+    if (!combinedDictation) return plan;
     return {
       ...plan,
-      rows: plan.rows.map((row) => (row.id === "dictation" ? selectedOption : row)),
+      rows: plan.rows.map((row) => (row.id === "dictation" ? combinedDictation : row)),
+      selectedDictationRows: selectedRows,
     };
-  }, [plan, selectedOption]);
+  }, [plan, combinedDictation, selectedRows]);
 
   const liveFit = useMemo<Fit>(() => {
     // Models already downloaded (say, before Back) need no free space, so the fit
@@ -582,7 +625,7 @@ export function LocalSetupStep({
       {dictationOptions.length > 1 && (
         <div
           data-local-setup-dictation-chooser=""
-          role="radiogroup"
+          role="group"
           aria-label={t("onboarding.rehaul.localSetup.dictationChooser.heading")}
           className={`mt-3.5 ${PANEL_CLASS} p-2`}
         >
@@ -591,12 +634,17 @@ export function LocalSetupStep({
           </p>
           <div className="space-y-1">
             {dictationOptions.map((option) => {
-              const effectiveOption =
-                option.download.kind === "tinyasr" && option.label !== "unavailable"
-                  ? buildTinyASRRow(tinyLang)
-                  : option;
-              const isSelected = selectedOption?.modelId === effectiveOption.modelId;
-              const isDownloaded = onDisk.includes(localSetupItemKey(effectiveOption.download));
+              const effectiveOption = resolveOption(option);
+              const isSelected = selectedRows.some(
+                (row) => row.modelId === effectiveOption.modelId
+              );
+              const allOptionItems = [
+                effectiveOption.download,
+                ...(effectiveOption.extraDownloads ?? []),
+              ];
+              const isDownloaded = allOptionItems.every((item) =>
+                onDisk.includes(localSetupItemKey(item))
+              );
               return (
                 <div
                   key={option.modelId}
@@ -608,22 +656,22 @@ export function LocalSetupStep({
                 >
                   <button
                     type="button"
-                    role="radio"
+                    role="checkbox"
                     aria-checked={isSelected}
                     disabled={downloads.started}
                     data-dictation-option={option.modelId}
-                    onClick={() => setSelectedDictationId(option.modelId)}
+                    onClick={() => toggleDictationOption(option.modelId)}
                     className="flex w-full cursor-pointer items-center gap-2.5 px-2.5 py-2 text-start disabled:cursor-default disabled:opacity-75"
                   >
                     <span
                       aria-hidden="true"
-                      className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${
+                      className={`flex size-4 shrink-0 items-center justify-center rounded border ${
                         isSelected
-                          ? "border-[var(--onboarding-accent)] bg-[var(--onboarding-accent)]"
+                          ? "border-[var(--onboarding-accent)] bg-[var(--onboarding-accent)] text-[var(--onboarding-accent-foreground)]"
                           : "border-[var(--onboarding-control-border)]"
                       }`}
                     >
-                      {isSelected && <span className="size-1.5 rounded-full bg-white" />}
+                      {isSelected && <Check className="size-3" />}
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5 text-sm font-medium text-[var(--onboarding-text-primary)]">
@@ -644,9 +692,9 @@ export function LocalSetupStep({
                     </span>
                   </button>
                   {option.download.kind === "tinyasr" && isSelected && (
-                    <div className="flex items-center gap-1.5 px-9 pb-2">
+                    <div className="flex flex-wrap items-center gap-1.5 px-9 pb-2">
                       {TINY_ASR_LANG_OPTIONS.map((code) => {
-                        const langActive = tinyLang === code;
+                        const langActive = tinyLangs.includes(code);
                         const langInstalled = onDisk.includes(
                           localSetupItemKey({ kind: "tinyasr", id: code })
                         );
@@ -657,7 +705,7 @@ export function LocalSetupStep({
                             disabled={downloads.started}
                             data-tinyasr-lang={code}
                             aria-pressed={langActive}
-                            onClick={() => setTinyLang(code)}
+                            onClick={() => toggleTinyLang(code, option.modelId)}
                             className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-medium uppercase transition-colors disabled:cursor-default disabled:opacity-75 ${
                               langActive
                                 ? "border-[var(--onboarding-accent)] bg-[var(--onboarding-accent)] text-[var(--onboarding-accent-foreground)]"
@@ -669,6 +717,14 @@ export function LocalSetupStep({
                           </button>
                         );
                       })}
+                      {tinyLangs.length >= 2 && (
+                        <span
+                          data-tinyasr-auto-badge=""
+                          className="ms-1 rounded-full bg-[var(--onboarding-surface-tertiary)] px-2 py-0.5 text-[10px] font-medium text-[var(--onboarding-text-secondary)]"
+                        >
+                          Auto (TinyLID)
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

@@ -25,6 +25,8 @@ import localSetupTableData from "../models/localSetupTable.json" with { type: "j
 export type LocalSetupRowId = "dictation" | "cleanup" | "assistant";
 export type TinyASRLanguage = "fr" | "en" | "es";
 export const TINY_ASR_ONBOARDING_BYTES = 34_200_000;
+export const TINY_ASR_PACK_BYTES = 32_200_000;
+export const TINY_ASR_LID_BYTES = 3_900_000;
 export type LocalSetupLabel = "fast" | "slower" | "unavailable";
 export type MachineType =
   | "pc-under-16"
@@ -52,6 +54,8 @@ export interface LocalSetupRow {
   modelName: string; // registry name, e.g. "Ribbon 1"
   providerIcon: string; // ProviderIcon id: "openwhispr" | "openwhispr-local" | "nvidia" | "oruk" | "openai" | "qwen"
   download: LocalSetupDownload;
+  extraDownloads?: LocalSetupDownload[];
+  tinyASRLanguages?: TinyASRLanguage[];
   label: LocalSetupLabel | null; // null only for an organisation-required model
   /** organization: dictation only, when no model the allow-list approves runs on this computer. */
   reason?: "tooSlow" | "memory" | "memoryUnread" | "organization" | "catalog";
@@ -65,6 +69,7 @@ export interface LocalSetupPlan {
   languageTags: string[]; // the same languages to name on screen; Chinese keeps its script
   rows: LocalSetupRow[]; // policy-hidden rows are absent; order dictation, cleanup
   dictationOptions: LocalSetupRow[]; // selectable local dictation options (TinyASR, Cohere, Ribbon 1, fallback)
+  selectedDictationRows?: LocalSetupRow[]; // all chosen dictation rows when multi-select is used
   graphicsPack: LocalSetupDownload | null;
   /** How the switches start before the user or the space fit touches them. */
   startingSwitches: LocalSetupSwitches;
@@ -286,15 +291,61 @@ export function defaultTinyASRLanguage(languages: string[]): TinyASRLanguage {
   return "en";
 }
 
-export function buildTinyASRRow(language: TinyASRLanguage): LocalSetupRow {
+const TINY_ASR_LANG_ORDER: readonly TinyASRLanguage[] = ["fr", "en", "es"];
+
+export function buildTinyASRSelectionRow(languages: TinyASRLanguage[]): LocalSetupRow {
+  const requested = new Set(languages);
+  const langs = TINY_ASR_LANG_ORDER.filter((code) => requested.has(code));
+  const resolved: TinyASRLanguage[] = langs.length > 0 ? langs : ["en"];
+  const hasFr = resolved.includes("fr");
+  const hasEn = resolved.includes("en");
+  const hasEs = resolved.includes("es");
+  const downloads: LocalSetupDownload[] = [];
+  if (hasFr) {
+    downloads.push({ kind: "tinyasr", id: "fr", bytes: TINY_ASR_ONBOARDING_BYTES });
+  }
+  if (hasEn || hasEs) {
+    downloads.push({
+      kind: "tinyasr",
+      id: hasEn ? "en" : "es",
+      bytes: hasFr ? TINY_ASR_PACK_BYTES : TINY_ASR_ONBOARDING_BYTES,
+    });
+  }
+  if (resolved.length >= 2) {
+    downloads.push({ kind: "tinyasr", id: "auto", bytes: TINY_ASR_LID_BYTES });
+  }
+  const [primary, ...extraDownloads] = downloads;
   return {
     id: "dictation",
-    modelId: `tinyasr-${language}`,
-    modelName: "Telegram TinyASR",
+    modelId: resolved.length >= 2 ? "tinyasr-auto" : `tinyasr-${resolved[0]}`,
+    modelName:
+      resolved.length === 1
+        ? "Telegram TinyASR"
+        : `Telegram TinyASR (${resolved.map((l) => l.toUpperCase()).join(", ")})`,
     providerIcon: "local",
-    download: { kind: "tinyasr", id: language, bytes: TINY_ASR_ONBOARDING_BYTES },
+    download: primary,
+    ...(extraDownloads.length > 0 ? { extraDownloads } : {}),
+    tinyASRLanguages: resolved,
     label: "fast",
     line: null,
+  };
+}
+
+export function buildTinyASRRow(language: TinyASRLanguage): LocalSetupRow {
+  return buildTinyASRSelectionRow([language]);
+}
+
+export function combineDictationRows(selectedRows: LocalSetupRow[]): LocalSetupRow {
+  if (selectedRows.length === 1) return selectedRows[0];
+  const primary = selectedRows[0];
+  const extraDownloads = [
+    ...(primary.extraDownloads ?? []),
+    ...selectedRows.slice(1).flatMap((row) => [row.download, ...(row.extraDownloads ?? [])]),
+  ];
+  return {
+    ...primary,
+    modelName: selectedRows.map((row) => row.modelName).join(" + "),
+    ...(extraDownloads.length > 0 ? { extraDownloads } : {}),
   };
 }
 
@@ -525,7 +576,7 @@ export function enabledDownloads(
   for (const row of plan.rows) {
     if (row.label === "unavailable") continue;
     if (row.id !== "dictation" && !switches[row.id]) continue;
-    const items = [row.download];
+    const items = [row.download, ...(row.extraDownloads ?? [])];
     if (row.id !== "dictation" && pack) {
       items.push(pack);
       pack = null;
@@ -652,7 +703,19 @@ function registrySize(download: LocalSetupDownload): string {
 
 /** The size Settings shows for the row's model, or the combined size with the pack folded in. */
 export function rowSizeLabel(row: LocalSetupRow, pack: LocalSetupDownload | null): string {
-  if (row.download.kind === "tinyasr" && !pack) return "~34 MB";
+  const extra = row.extraDownloads ?? [];
+  const extraBytes = extra.reduce((sum, item) => sum + item.bytes, 0);
+  if (row.download.kind === "tinyasr" && !pack && extraBytes === 0) return "~34 MB";
+  if (extraBytes > 0) {
+    if (
+      row.download.kind === "tinyasr" &&
+      !pack &&
+      extra.every((item) => item.kind === "tinyasr")
+    ) {
+      return `~${Math.round((row.download.bytes + extraBytes) / 1e6)} MB`;
+    }
+    return formatBytes(row.download.bytes + extraBytes + (pack?.bytes ?? 0), 1);
+  }
   if (pack) return formatBytes(row.download.bytes + pack.bytes, 1);
   return spaceSizeUnit(registrySize(row.download)) || formatBytes(row.download.bytes, 1);
 }

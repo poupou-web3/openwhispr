@@ -165,38 +165,29 @@ export function CliPane({
           </SettingsPanelRow>
         </SettingsPanel>
 
-        <SettingsPanel>
-          <SettingsPanelRow className="space-y-2.5">
-            <div>
-              <div className="flex h-[18px] items-center gap-1.5">
-                <h3 className="text-xs font-semibold text-primary">
-                  {t("integrations.cli.cloud.label")}
-                </h3>
-                {!isPaid && !apiRestriction && (
-                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal">
-                    {t("integrations.plan.pro")}
-                  </Badge>
+        {isPaid && (
+          <SettingsPanel>
+            <SettingsPanelRow className="space-y-2.5">
+              <div>
+                <div className="flex h-[18px] items-center gap-1.5">
+                  <h3 className="text-xs font-semibold text-primary">
+                    {t("integrations.cli.cloud.label")}
+                  </h3>
+                </div>
+                {!apiRestriction && (
+                  <p className="text-xs text-secondary/70 mt-0.5 leading-relaxed">
+                    {t("integrations.cli.cloud.description")}
+                  </p>
                 )}
               </div>
-              {!apiRestriction && (
-                <p className="text-xs text-secondary/70 mt-0.5 leading-relaxed">
-                  {isPaid
-                    ? t("integrations.cli.cloud.description")
-                    : t("integrations.cli.cloud.proRequired")}
-                </p>
+              {apiRestriction ? (
+                <ApiAccessNotice restriction={apiRestriction} />
+              ) : (
+                <CopyableCommand command={CLOUD_LOGIN_CMD} />
               )}
-            </div>
-            {apiRestriction ? (
-              <ApiAccessNotice restriction={apiRestriction} />
-            ) : isPaid ? (
-              <CopyableCommand command={CLOUD_LOGIN_CMD} />
-            ) : (
-              <Button size="sm" onClick={onUpgrade}>
-                {t("integrations.cli.viewPlans")}
-              </Button>
-            )}
-          </SettingsPanelRow>
-        </SettingsPanel>
+            </SettingsPanelRow>
+          </SettingsPanel>
+        )}
       </div>
     </IntegrationsPane>
   );

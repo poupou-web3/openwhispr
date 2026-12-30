@@ -67,8 +67,12 @@ function writeScopes(scopes: InferenceScope[], modelId: string | null): void {
 function writeDictation(row: LocalSetupRow): void {
   const s = useSettingsStore.getState();
   if (row.download.kind === "tinyasr") {
-    localStorage.setItem("tinyASRLanguage", row.download.id);
-    void window.electronAPI?.tinyASRManage?.("prewarm", row.download.id);
+    const targetLang =
+      row.modelId === "tinyasr-auto" || (row.tinyASRLanguages?.length ?? 0) >= 2
+        ? "auto"
+        : row.download.id;
+    localStorage.setItem("tinyASRLanguage", targetLang);
+    void window.electronAPI?.tinyASRManage?.("prewarm", targetLang);
     s.setCloudTranscriptionForAllScopes({ useLocalWhisper: true });
     return;
   }
@@ -98,7 +102,14 @@ export function applyLocalSetupSettings(plan: LocalSetupPlan, switches: LocalSet
     plan.rows.find((r) => r.id === id);
 
   const dictation = row("dictation");
-  if (dictation) writeDictation(dictation);
+  const selectedDictationRows = plan.selectedDictationRows ?? (dictation ? [dictation] : []);
+  if (dictation) {
+    if (dictation.download.kind === "tinyasr") {
+      const secondary = selectedDictationRows.find((r) => r.download.kind !== "tinyasr");
+      if (secondary) writeDictation(secondary);
+    }
+    writeDictation(dictation);
+  }
 
   const s = useSettingsStore.getState();
   const cleanup = row("cleanup");

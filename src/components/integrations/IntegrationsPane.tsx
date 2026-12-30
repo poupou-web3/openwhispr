@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode, Ref } from "react";
 import { useTranslation } from "react-i18next";
-import { ExternalLink, Sparkles } from "../icons";
+import { ExternalLink } from "../icons";
 import { Button } from "../ui/button";
 
 interface IntegrationsPaneProps {
@@ -75,20 +75,7 @@ interface UpsellBarProps {
   icon?: ReactNode;
 }
 
-/** Shown under a section's header when the user's plan doesn't include it. */
-export function UpsellBar({ message, onUpgrade, icon }: UpsellBarProps): ReactElement {
-  const { t } = useTranslation();
-  return (
-    <div
-      className={`flex items-center gap-3 rounded-lg border border-brand-solid/20 dark:border-brand-solid/30 bg-brand-solid/5 dark:bg-brand-solid/10 ps-3.5 py-2 ${onUpgrade ? "pe-2" : "pe-3.5"}`}
-    >
-      {icon ?? <Sparkles size={15} className="shrink-0 text-brand-solid" />}
-      <p className="flex-1 min-w-0 text-xs text-primary/85 leading-relaxed">{message}</p>
-      {onUpgrade && (
-        <Button size="sm" onClick={onUpgrade} className="shrink-0">
-          {t("integrations.api.viewPlans")}
-        </Button>
-      )}
-    </div>
-  );
+/** Hidden in the local offline fork: no paid-plan upsell bars are shown. */
+export function UpsellBar(_props: UpsellBarProps): ReactElement | null {
+  return null;
 }

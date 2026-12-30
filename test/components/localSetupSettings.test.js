@@ -294,6 +294,40 @@ test("dictation writes TinyASR, Cohere, Ribbon 1, and Whisper selections cleanly
   assert.equal(state.localTranscriptionProvider, "cohere");
   assert.equal(state.cohereModel, cohere);
   assert.equal(state.uploadLocalTranscriptionProvider, "cohere");
+
+  // Multi-language TinyASR writes tinyASRLanguage="auto" and keeps local Whisper mode enabled.
+  const autoTinyRow = {
+    ...frPlan.rows[0],
+    modelId: "tinyasr-auto",
+    tinyASRLanguages: ["fr", "en"],
+  };
+  applyLocalSetupSettings(
+    {
+      ...frPlan,
+      rows: frPlan.rows.map((r) => (r.id === "dictation" ? autoTinyRow : r)),
+      selectedDictationRows: [autoTinyRow],
+    },
+    switches
+  );
+  assert.equal(storage.getItem("tinyASRLanguage"), "auto");
+  assert.equal(store.useSettingsStore.getState().useLocalWhisper, true);
+
+  // Multi-model TinyASR + Cohere writes BOTH tinyASRLanguage and the secondary Cohere slot.
+  applyLocalSetupSettings(
+    {
+      ...frPlan,
+      rows: frPlan.rows.map((r) => (r.id === "dictation" ? autoTinyRow : r)),
+      selectedDictationRows: [autoTinyRow, cohereOption],
+    },
+    switches
+  );
+  state = store.useSettingsStore.getState();
+  assert.equal(storage.getItem("tinyASRLanguage"), "auto");
+  assert.equal(state.localTranscriptionProvider, "cohere");
+  assert.equal(state.cohereModel, "cohere-transcribe-2.0-nano");
+  assert.equal(state.meetingLocalTranscriptionProvider, "cohere");
+  assert.equal(state.uploadLocalTranscriptionProvider, "cohere");
+  assert.equal(state.useLocalWhisper, true);
 });
 
 test("the vision override stays inactive", async (t) => {

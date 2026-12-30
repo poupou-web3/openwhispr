@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const load = () => import("../../src/lib/settingsNav.ts");
+const load = () =>
+  import("../../src/lib/settingsNav.ts").then((m) => (m.buildSettingsNav ? m : m.default));
 
 const ids = (nav, group) => nav.filter((entry) => !group || entry.group === group).map((e) => e.id);
 
@@ -23,7 +24,6 @@ test("signed out shows no workspace group", async () => {
     "general",
     "toneStyle",
     "hotkeys",
-    "plansBilling",
     "speechToText",
     "llms",
     "privacyData",
@@ -32,7 +32,7 @@ test("signed out shows no workspace group", async () => {
   ]);
 });
 
-test("member sees General, People, Teamspaces and Plan & Billing, no Developer", async () => {
+test("member sees General, People and Teamspaces, no Developer or Plan & Billing", async () => {
   const { buildSettingsNav } = await load();
 
   const nav = buildSettingsNav(SIGNED_IN_MEMBER);
@@ -41,7 +41,6 @@ test("member sees General, People, Teamspaces and Plan & Billing, no Developer",
     "workspaceGeneral",
     "workspacePeople",
     "workspaceTeamspaces",
-    "plansBilling",
   ]);
 });
 
@@ -76,7 +75,6 @@ test("admin sees Developer last in the workspace group", async () => {
     "workspaceGeneral",
     "workspacePeople",
     "workspaceTeamspaces",
-    "plansBilling",
     "workspaceDeveloper",
   ]);
   assert.deepEqual(
@@ -90,7 +88,6 @@ test("admin sees Developer last in the workspace group", async () => {
       "workspace",
       "workspace",
       "workspace",
-      "workspace",
       "aiModels",
       "aiModels",
       "system",
@@ -100,22 +97,21 @@ test("admin sees Developer last in the workspace group", async () => {
   );
 });
 
-test("no workspace yet shows General and Plan & Billing in the workspace group", async () => {
+test("no workspace yet shows General in the workspace group", async () => {
   const { buildSettingsNav } = await load();
 
   const nav = buildSettingsNav({ isSignedIn: true, hasWorkspace: false, canManageSettings: true });
 
-  assert.deepEqual(ids(nav, "workspace"), ["workspaceGeneral", "plansBilling"]);
+  assert.deepEqual(ids(nav, "workspace"), ["workspaceGeneral"]);
 });
 
-test("signed in, Plan & Billing moves from Account to the workspace", async () => {
+test("Plan & Billing is hidden for both signed-in and signed-out users", async () => {
   const { buildSettingsNav } = await load();
 
-  assert.ok(!ids(buildSettingsNav(SIGNED_IN_MEMBER), "account").includes("plansBilling"));
+  assert.ok(!ids(buildSettingsNav(SIGNED_IN_MEMBER)).includes("plansBilling"));
   assert.ok(
-    ids(
-      buildSettingsNav({ isSignedIn: false, hasWorkspace: false, canManageSettings: false }),
-      "account"
+    !ids(
+      buildSettingsNav({ isSignedIn: false, hasWorkspace: false, canManageSettings: false })
     ).includes("plansBilling")
   );
 });
@@ -198,7 +194,7 @@ test("legacy AI aliases still resolve", async () => {
   assert.equal(resolveSettingsSection("agentMode", nav), "llms");
   assert.equal(resolveSettingsSection("transcription", nav), "speechToText");
   assert.equal(resolveSettingsSection("permissions", nav), "privacyData");
-  assert.equal(resolveSettingsSection("plansBilling", nav), "plansBilling");
+  assert.equal(resolveSettingsSection("plansBilling", nav), "account");
   assert.equal(resolveSettingsSection(undefined, nav), "account");
   assert.equal(resolveSettingsSection("noSuchSection", nav), "account");
   assert.equal(LEGACY_SUB_TAB.agentMode, "chatIntelligence");
@@ -206,7 +202,9 @@ test("legacy AI aliases still resolve", async () => {
 
 test("a meeting's refusal opens Speech-to-Text on its Note Recording tab", async () => {
   const nav = await load();
-  const { isProviderSettingsTarget } = await import("../../src/helpers/providerHttpErrors.js");
+  const { isProviderSettingsTarget } = await import(
+    "../../src/helpers/providerHttpErrors.js"
+  ).then((m) => (m.isProviderSettingsTarget ? m : m.default));
 
   assert.equal(isProviderSettingsTarget("noteRecording"), true);
   assert.equal(nav.SECTION_ALIASES.noteRecording, "speechToText");
@@ -215,7 +213,9 @@ test("a meeting's refusal opens Speech-to-Text on its Note Recording tab", async
 
 test("desktop model guidance opens the effective assistant's local model picker", async () => {
   const nav = await load();
-  const { isProviderSettingsTarget } = await import("../../src/helpers/providerHttpErrors.js");
+  const { isProviderSettingsTarget } = await import(
+    "../../src/helpers/providerHttpErrors.js"
+  ).then((m) => (m.isProviderSettingsTarget ? m : m.default));
   for (const [target, tab] of [
     ["dictationAgent", "dictationAgent"],
     ["agentMode", "chatIntelligence"],
@@ -228,7 +228,9 @@ test("desktop model guidance opens the effective assistant's local model picker"
 
 test("dictationCleanup opens LLMs on its Dictation Cleanup tab", async () => {
   const nav = await load();
-  const { isProviderSettingsTarget } = await import("../../src/helpers/providerHttpErrors.js");
+  const { isProviderSettingsTarget } = await import(
+    "../../src/helpers/providerHttpErrors.js"
+  ).then((m) => (m.isProviderSettingsTarget ? m : m.default));
 
   assert.equal(isProviderSettingsTarget("dictationCleanup"), true);
   assert.equal(nav.SECTION_ALIASES.dictationCleanup, "llms");
@@ -249,12 +251,12 @@ test("parsePlansBillingTarget: plansBilling is Personal, a workspace target name
   assert.equal(parsePlansBillingTarget("plansBilling:workspace:nope"), null);
 });
 
-test("a workspace billing target resolves to the plansBilling section", async () => {
+test("a workspace billing target falls back to account in the offline fork", async () => {
   const { buildSettingsNav, resolveSettingsSection } = await load();
   const nav = buildSettingsNav(SIGNED_IN_MEMBER);
   assert.equal(
     resolveSettingsSection(`plansBilling:workspace:${BILLING_WORKSPACE_ID}`, nav),
-    "plansBilling"
+    "account"
   );
 });
 

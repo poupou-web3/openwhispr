@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const load = () => import("../../src/lib/githubStarNudge.ts");
+const load = () =>
+  import("../../src/lib/githubStarNudge.ts").then((m) => (m.githubStarNudge ? m : m.default));
 
 test("local dictation is asked after 10 dictations, everyone else after 50", async () => {
   const { githubStarNudge } = await load();
@@ -13,14 +14,12 @@ test("local dictation is asked after 10 dictations, everyone else after 50", asy
   assert.equal(githubStarNudge(500, true), "local");
 });
 
-test("the sidebar never shows the star card beside another card", async () => {
+test("the sidebar never shows the Pro upgrade card", async () => {
   const { sidebarCards } = await load();
   const base = { upsell: "show", upgradeDismissed: false, limitReached: false };
 
-  // A local dictation user sees the star card in place of the Pro pitch.
   assert.deepEqual(sidebarCards({ ...base, nudge: "local" }), { star: true, upgrade: false });
-  // Anyone else keeps the Pro pitch until it is dismissed or not offered.
-  assert.deepEqual(sidebarCards({ ...base, nudge: "general" }), { star: false, upgrade: true });
+  assert.deepEqual(sidebarCards({ ...base, nudge: "general" }), { star: true, upgrade: false });
   assert.deepEqual(sidebarCards({ ...base, nudge: "general", upgradeDismissed: true }), {
     star: true,
     upgrade: false,
@@ -29,17 +28,15 @@ test("the sidebar never shows the star card beside another card", async () => {
     star: true,
     upgrade: false,
   });
-  // While the plan is unknown the general card waits, so it never flashes before the pitch.
   assert.deepEqual(sidebarCards({ ...base, nudge: "general", upsell: "unknown" }), {
-    star: false,
+    star: true,
     upgrade: false,
   });
-  // The limit banner wins over both.
   for (const nudge of ["local", "general"]) {
     assert.deepEqual(sidebarCards({ ...base, nudge, limitReached: true }), {
       star: false,
       upgrade: false,
     });
   }
-  assert.deepEqual(sidebarCards({ ...base, nudge: null }), { star: false, upgrade: true });
+  assert.deepEqual(sidebarCards({ ...base, nudge: null }), { star: false, upgrade: false });
 });

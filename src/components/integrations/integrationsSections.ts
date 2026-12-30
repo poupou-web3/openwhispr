@@ -41,13 +41,12 @@ export interface SectionMetaInput {
 /** The status shown beside a section in the nav: what's connected, or which plan it needs. */
 export function sectionMeta(
   section: IntegrationsSection,
-  { isPaid, apiAccessRestricted, connectors, connectedCalendars }: SectionMetaInput
+  { connectors, connectedCalendars }: SectionMetaInput
 ): SectionMeta | null {
   switch (section) {
     case "connectors":
-      // Turned off by the organization: no plan would change that, and no login can act.
-      if (connectors.blockedByOrg) return null;
-      if (!connectors.isPaid) return { kind: "badge", badge: "pro" };
+      // Turned off by the organization or unpaid: no plan badge in the offline fork.
+      if (connectors.blockedByOrg || !connectors.isPaid) return null;
       return connectors.ready > 0 ? { kind: "count", value: connectors.ready } : null;
     case "calendars":
       return connectedCalendars > 0 ? { kind: "count", value: connectedCalendars } : null;
@@ -55,10 +54,9 @@ export function sectionMeta(
       return null;
     case "api":
     case "mcp":
-      return isPaid || apiAccessRestricted ? null : { kind: "badge", badge: "pro" };
+      return null;
     case "cli":
-      // Local mode is free; saying so is the point of surfacing it to free plans.
-      return isPaid ? null : { kind: "badge", badge: "free" };
+      return null;
   }
 }
 

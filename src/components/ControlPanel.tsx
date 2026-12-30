@@ -8,7 +8,6 @@ import { PAGE_CONTENT_WIDTH_CLASS } from "./ui/pageWidth";
 import { cn } from "./lib/utils";
 import { BIDI_VALUE_TOKEN, BidiInterpolatedText } from "./ui/BidiInterpolatedText";
 import { Download, RefreshCw, Loader2, AlertTriangle } from "./icons";
-import UpgradePrompt from "./UpgradePrompt";
 import PostMigrationOnboarding from "./PostMigrationOnboarding";
 import { RequiredModelsBanner } from "./RequiredModelsBanner";
 import { ConfirmDialog, AlertDialog } from "./ui/dialog";
@@ -187,7 +186,6 @@ const platform = getCachedPlatform();
 
 const SIDEBAR_WIDTH_PX = 192;
 
-const ReferralModal = React.lazy(() => import("./ReferralModal"));
 const PersonalNotesView = React.lazy(() => import("./notes/PersonalNotesView"));
 const InsightsView = React.lazy(() => import("./InsightsView"));
 const DictionaryView = React.lazy(() => import("./DictionaryView"));
@@ -210,16 +208,12 @@ export default function ControlPanel({
   const history = useTranscriptions();
   const [isLoading, setIsLoading] = useState(true);
   const openSettings = useStore(settingsNavigation, (state) => state.openSettings);
-  const [showUpgradePrompt, setShowUpgradePrompt] = useState(false);
   const [showPostMigration, setShowPostMigration] = useState(false);
   const [postMigrationChecked, setPostMigrationChecked] = useState(platform !== "darwin");
   useModalGate("postMigrationPending", !postMigrationChecked);
-  const [limitData, setLimitData] = useState<{ wordsUsed: number; limit: number } | null>(null);
-  const hasShownUpgradePrompt = useRef(false);
   const [aiCTADismissed, setAiCTADismissed] = useState(
     () => localStorage.getItem("aiCTADismissed") === "true"
   );
-  const [showReferrals, setShowReferrals] = useState(false);
   const [invitationToken, setInvitationToken] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const showDiscarded = useShowDiscarded();
@@ -627,7 +621,6 @@ export default function ControlPanel({
   const showDictionary = useCallback(() => {
     settingsNavigation.getState().setSettingsOpen(false);
     setShowSearch(false);
-    setShowReferrals(false);
     setActiveView("dictionary");
   }, [settingsNavigation]);
   const policyActionsAllowed = usePolicyStore((state) => isPolicyActionAllowed(state));
@@ -720,40 +713,6 @@ export default function ControlPanel({
   }, [updateReadyToInstall, isDownloading, toast, t]);
 
   useEffect(() => {
-    const dispose = window.electronAPI?.onLimitReached?.(
-      (data: { wordsUsed: number; limit: number }) => {
-        if (!hasShownUpgradePrompt.current) {
-          hasShownUpgradePrompt.current = true;
-          setLimitData(data);
-          setShowUpgradePrompt(true);
-        } else {
-          toast({
-            title: t("controlPanel.limit.weeklyTitle"),
-            description: t("controlPanel.limit.weeklyDescription"),
-            duration: 5000,
-          });
-        }
-      }
-    );
-
-    return () => {
-      dispose?.();
-    };
-  }, [toast, t]);
-
-  useEffect(() => {
-    if (!usage?.isPastDue) return;
-    if (sessionStorage.getItem("pastDueNotified")) return;
-    sessionStorage.setItem("pastDueNotified", "true");
-    toast({
-      title: t("controlPanel.billing.pastDueTitle"),
-      description: t("controlPanel.billing.pastDueDescription"),
-      variant: "destructive",
-      duration: 8000,
-    });
-  }, [usage?.isPastDue, toast, t]);
-
-  useEffect(() => {
     const unsubscribe = window.electronAPI?.onWorkspaceInvitationToken?.((token) => {
       setInvitationToken(token);
       // Consume the main-process stash so a handled push isn't re-pulled on a
@@ -782,7 +741,6 @@ export default function ControlPanel({
   const closeOverlays = useCallback(() => {
     settingsNavigation.getState().setSettingsOpen(false);
     setShowSearch(false);
-    setShowReferrals(false);
   }, [settingsNavigation]);
   const meetingNoteSession = useMeetingNoteSession(activeView, activeNoteId);
   const recordingIdentityRef = useRef({ user, t });
@@ -986,13 +944,7 @@ export default function ControlPanel({
   }, []);
   const openVocabulary = useCallback((view: VocabularyView) => {
     setShowSearch(false);
-    setShowReferrals(false);
     setActiveView(view);
-  }, []);
-  // The dictation panel's Upgrade: the limit dialog, whether or not it showed this session.
-  const openUpgradePrompt = useCallback(() => {
-    hasShownUpgradePrompt.current = true;
-    setShowUpgradePrompt(true);
   }, []);
   const openExploreGuide = useCallback(() => {
     settingsNavigation.getState().setSettingsOpen(false);
@@ -1006,7 +958,7 @@ export default function ControlPanel({
       openTeamspace,
       openIntegrations,
       openVocabulary,
-      openUpgradePrompt,
+      openUpgradePrompt: null,
       openExploreGuide: finishSetup.totalCount > 0 ? openExploreGuide : null,
     });
     return () =>
@@ -1022,7 +974,6 @@ export default function ControlPanel({
     openTeamspace,
     openIntegrations,
     openVocabulary,
-    openUpgradePrompt,
     openExploreGuide,
     finishSetup.totalCount,
   ]);
@@ -1689,25 +1640,11 @@ export default function ControlPanel({
         onOk={() => {}}
       />
 
-      <UpgradePrompt
-        open={showUpgradePrompt}
-        onOpenChange={setShowUpgradePrompt}
-        onViewPlans={() => openSettings("plansBilling")}
-        wordsUsed={limitData?.wordsUsed}
-        limit={limitData?.limit}
-      />
-
       <PostMigrationOnboarding
         open={showPostMigration}
         onOpenChange={setShowPostMigration}
         onDone={dismissPostMigrationPermanently}
       />
-
-      {showReferrals && (
-        <Suspense fallback={null}>
-          <ReferralModal open={showReferrals} onOpenChange={setShowReferrals} />
-        </Suspense>
-      )}
 
       <AcceptInvitationModal
         token={invitationToken}
@@ -1784,9 +1721,6 @@ export default function ControlPanel({
             finishSetup={finishSetupSidebarProp}
             onOpenSettings={() => openSettings()}
             onOpenHelp={() => openSettings("help")}
-            onOpenReferrals={() => setShowReferrals(true)}
-            onUpgrade={() => openSettings("plansBilling")}
-            isOverLimit={usage?.isOverLimit ?? false}
             isSignedIn={isSignedIn}
             upsell={upsell}
             settingsNavigation={settingsNavigation}
@@ -1848,7 +1782,6 @@ export default function ControlPanel({
                   />
                   <ProfileMenu
                     onOpenSettings={openSettings}
-                    onOpenReferrals={() => setShowReferrals(true)}
                     onSignOut={requestSignOut}
                   />
                 </div>
@@ -1894,35 +1827,6 @@ export default function ControlPanel({
                 </div>
               )}
               <RequiredModelsBanner />
-              {usage?.isPastDue && activeView === "home" && (
-                <div className={cn(PAGE_CONTENT_WIDTH_CLASS, "px-6 mb-3")}>
-                  <div className="rounded-lg border border-amber bg-amber-surface p-3">
-                    <div className="flex items-start gap-3">
-                      <div className="shrink-0 w-8 h-8 rounded-md bg-amber-solid/15 flex items-center justify-center">
-                        <AlertTriangle size={16} className="text-amber-solid" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-medium text-amber mb-0.5">
-                          {t("controlPanel.billing.pastDueTitle")}
-                        </p>
-                        <p className="text-xs text-amber mb-2">
-                          {t("controlPanel.billing.bannerDescription", {
-                            limit: usage.limit.toLocaleString(),
-                          })}
-                        </p>
-                        <Button
-                          variant="default"
-                          size="sm"
-                          className="h-7 text-xs"
-                          onClick={() => openSettings("account")}
-                        >
-                          {t("controlPanel.billing.updatePayment")}
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
               <GpuAccelerationBanner
                 navigation={settingsNavigation}
                 visible={activeView === "home"}

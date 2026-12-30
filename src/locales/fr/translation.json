@@ -733,7 +733,7 @@
           "assistant": "Répond à vos questions et agit selon vos demandes"
         },
         "dictationChooser": {
-          "heading": "Choisir le modèle de dictée"
+          "heading": "Choisir les modèles de dictée (un ou plusieurs)"
         },
         "badge": {
           "optional": "Facultatif",

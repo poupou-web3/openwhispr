@@ -733,7 +733,7 @@
           "assistant": "Answers questions and acts on your requests"
         },
         "dictationChooser": {
-          "heading": "Choose dictation model"
+          "heading": "Choose dictation models (select one or more)"
         },
         "badge": {
           "optional": "Optional",

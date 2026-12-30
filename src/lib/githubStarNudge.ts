@@ -28,16 +28,11 @@ interface SidebarCardsInput {
  */
 export function sidebarCards({
   nudge,
-  upsell,
-  upgradeDismissed,
   limitReached,
 }: SidebarCardsInput): {
   star: boolean;
   upgrade: boolean;
 } {
-  const upgradeWanted = upsell === "show" && !upgradeDismissed && !limitReached;
-  const star =
-    !limitReached &&
-    (nudge === "local" || (nudge === "general" && upsell !== "unknown" && !upgradeWanted));
-  return { star, upgrade: upgradeWanted && !star };
+  const star = !limitReached && nudge !== null;
+  return { star, upgrade: false };
 }
