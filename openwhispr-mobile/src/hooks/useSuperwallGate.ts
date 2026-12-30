@@ -1,51 +1,48 @@
 import { createContext, useContext } from 'react';
 import type { AffiliateOffer } from '@/lib/affiliateOffer';
-import type { PaywallState } from 'expo-superwall';
-import {
-  isTransactionalSuperwallPlacement,
-  type SuperwallAttributes,
-  type SuperwallPlacement,
-} from '@/lib/superwall';
+import type { SuperwallPlacement } from '@/lib/superwall';
 
 export type SuperwallPurchaseCompletion = 'purchased' | 'restored';
 
 export type RegisterSuperwallGateOptions = {
   placement: SuperwallPlacement;
-  /** Verified app-owned offer from an explicit creator submission; never sent to Superwall. */
-  creatorOffer?: AffiliateOffer;
-  params?: Partial<SuperwallAttributes> & Record<string, unknown>;
   feature?: () => void;
-  onAccessGrantedWithoutPurchase?: () => void;
-  onPurchaseComplete?: (completion: SuperwallPurchaseCompletion) => void;
-  /** Called once the native paywall is on screen. */
-  onPresent?: () => void;
-  requiresAccount?: boolean;
-  /** Cancels the registration when its screen is left. */
+  params?: Record<string, string | number | boolean | null>;
   signal?: AbortSignal;
+  creatorOffer?: AffiliateOffer;
+  requiresAccount?: boolean;
+  onPresent?: () => void;
+  onAccessGrantedWithoutPurchase?: () => void;
+  onPurchaseComplete?: (status: SuperwallPurchaseCompletion) => void;
+  onComplete?: (status: SuperwallPurchaseCompletion) => void;
+  onDismiss?: () => void;
 };
 
 type SuperwallGateContextValue = {
-  register: (options: RegisterSuperwallGateOptions) => Promise<boolean>;
-  state: PaywallState;
-  /** False until the SDK's configure round trip completes; true when Superwall is off in this build. */
+  isAvailable: boolean;
   isConfigured: boolean;
-  /** True only when the Superwall bridge publishes a billing identity; callers skip waiting for one otherwise. */
+  isPresenting: boolean;
   requiresIdentity: boolean;
+  state: { status: string };
+  register: (options: RegisterSuperwallGateOptions) => Promise<boolean>;
+  registerPlacement: (options: RegisterSuperwallGateOptions) => Promise<void>;
+  dismiss: () => Promise<void>;
 };
 
-// Default mirrors DisabledSuperwallGateProvider's fail-open semantics so a
-// screen rendered without a provider (tests) never swallows a pass-through
-// feature; transactional placements still fail closed.
 export const SuperwallGateContext = createContext<SuperwallGateContextValue>({
-  register: async ({ placement, feature, onAccessGrantedWithoutPurchase, requiresAccount }) => {
-    if (requiresAccount ?? isTransactionalSuperwallPlacement(placement)) return false;
-    feature?.();
-    onAccessGrantedWithoutPurchase?.();
-    return true;
-  },
-  state: { status: 'idle' },
-  isConfigured: true,
+  isAvailable: false,
+  isConfigured: false,
+  isPresenting: false,
   requiresIdentity: false,
+  state: { status: 'hidden' },
+  register: async (options) => {
+    options.feature?.();
+    return Boolean(options.feature);
+  },
+  registerPlacement: async (options) => {
+    options.feature?.();
+  },
+  dismiss: async () => {},
 });
 
 export function useSuperwallGate(): SuperwallGateContextValue {

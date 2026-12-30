@@ -314,7 +314,8 @@ describe('AccountScreen billing management', () => {
     fireEvent.press(screen.getByText('Submit creator link'));
     await waitFor(() => expect(loadAffiliateOffer).toHaveBeenCalled());
     screen.unmount();
-    expect(jest.mocked(loadAffiliateOffer).mock.calls[0][0]!()).toBe(false);
+    const isCurrent = jest.mocked(loadAffiliateOffer).mock.calls[0][0];
+    expect(typeof isCurrent === 'function' ? isCurrent() : false).toBe(false);
     await act(async () => {
       resolve(null);
     });

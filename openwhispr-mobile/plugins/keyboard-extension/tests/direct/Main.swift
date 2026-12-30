@@ -27,6 +27,7 @@ enum DirectDictationTests {
     testRoute()
     testCredential()
     testLocal()
+    testTinyASR()
     testHeld()
     testLease()
     testAssistant()

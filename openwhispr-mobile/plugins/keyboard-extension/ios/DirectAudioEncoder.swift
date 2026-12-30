@@ -40,14 +40,12 @@ enum DirectAudioEncoder {
       AVNumberOfChannelsKey: 1,
       AVEncoderBitRateKey: 32_000,
     ]
-    let file = try AVAudioFile(
-      forWriting: url, settings: settings, commonFormat: .pcmFormatInt16, interleaved: true
-    )
+    let file = try AVAudioFile(forWriting: url, settings: settings)
     guard
       let buffer = AVAudioPCMBuffer(
         pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(blockSamples)
       ),
-      let channel = buffer.int16ChannelData?[0]
+      let channel = buffer.floatChannelData?[0]
     else {
       throw NSError(domain: "DirectAudioEncoder", code: 1, userInfo: [
         NSLocalizedDescriptionKey: "Unable to allocate the encoding buffer"
@@ -60,7 +58,7 @@ enum DirectAudioEncoder {
       block.withUnsafeBytes { raw in
         let samples = raw.bindMemory(to: Int16.self)
         for index in 0..<frames {
-          channel[index] = boosted(Int16(littleEndian: samples[index]), gain: gain)
+          channel[index] = Float(boosted(Int16(littleEndian: samples[index]), gain: gain)) / 32_768.0
         }
       }
       buffer.frameLength = AVAudioFrameCount(frames)

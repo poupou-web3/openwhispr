@@ -218,9 +218,13 @@ describe('hydration and failure privacy fence', () => {
       loadError: 'storage unreadable',
       error: 'storage unreadable',
       isLoading: false,
-      config: expect.objectContaining({ defaultMode: 'cloud', usageAnalyticsEnabled: false }),
+      config: expect.objectContaining({
+        defaultMode: 'private',
+        usageAnalyticsEnabled: false,
+        cloudBackupEnabled: false,
+      }),
     });
-    expect(mockResetToDefault).toHaveBeenCalledWith('cloud');
+    expect(mockResetToDefault).toHaveBeenCalledWith('private');
   });
 
   it('preserves hydrated Private config and mode when a subsequent loadConfig fails', async () => {
@@ -279,7 +283,11 @@ describe('hydration and failure privacy fence', () => {
       loadError: null,
       error: null,
       isLoading: false,
-      config: expect.objectContaining({ defaultMode: 'cloud' }),
+      config: expect.objectContaining({
+        defaultMode: 'private',
+        usageAnalyticsEnabled: false,
+        cloudBackupEnabled: false,
+      }),
     });
   });
 });

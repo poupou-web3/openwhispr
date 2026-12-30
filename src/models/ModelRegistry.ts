@@ -12,6 +12,14 @@ import { filterMeetingStreamingProviders } from "../helpers/meetingTranscription
 import { STREAMING_ONLY_PROVIDERS } from "../helpers/transcriptionRoute";
 import type { InferenceMode } from "../types/electron";
 
+// Dictation only. Not a sherpa-onnx or whisper.cpp model, and not a meeting fallback.
+export const TINY_ASR_LANGUAGES = [
+  { code: "fr", name: "French", pack: "fr-de" },
+  { code: "en", name: "English", pack: "en-es-it-pt" },
+  { code: "es", name: "Spanish", pack: "en-es-it-pt" },
+  { code: "auto", name: "Auto (TinyLID)", pack: "tinylid" },
+] as const;
+
 export interface ModelDefinition {
   id: string;
   name: string;

@@ -907,7 +907,7 @@ describe('useKeyboardHandoff — dictation fact', () => {
     });
   }
 
-  it('reports a delivered keyboard dictation by its words as heard and its job', async () => {
+  it('does not emit dictation telemetry for a delivered keyboard dictation', async () => {
     mockTranscribeAndCleanup.mockResolvedValueOnce({
       text: 'Raw transcript, cleaned and much longer than it was spoken.',
       originalText: 'raw transcript',
@@ -915,15 +915,7 @@ describe('useKeyboardHandoff — dictation fact', () => {
     });
     await finishJob();
 
-    expect(recordDictation).toHaveBeenCalledTimes(1);
-    expect(recordDictation).toHaveBeenCalledWith({
-      context: expect.any(Object),
-      captureId: '100-job',
-      words: 2,
-      provider: 'byok',
-      source: 'keyboard',
-      retranscribe: false,
-    });
+    expect(recordDictation).not.toHaveBeenCalled();
   });
 
   it('reports nothing the keyboard never received', async () => {
@@ -1039,19 +1031,11 @@ describe('keyboard capture identity through the real product-event queue', () =>
 
       expect(storage.getItem('keyboard_pending_transcript')).toBe('clean transcript');
       expect(mockProductEvents.dictations()).toEqual([]);
-      expect(mockProductEvents.queuedDictations()).toEqual([
-        expect.objectContaining({ owner_user_id: 'capture-account' }),
-      ]);
-      expect(mockProductEvents.countedWords()).toEqual({ 'capture-account': 2 });
+      expect(mockProductEvents.queuedDictations()).toEqual([]);
+      expect(mockProductEvents.countedWords()).toEqual({});
       await mockProductEvents.signInAs(CAPTURE_ACCOUNT);
       await mockProductEvents.settle();
-      expect(mockProductEvents.dictations()).toEqual([
-        {
-          owner: 'capture-account',
-          cookie: 'capture-cookie',
-          properties: expect.objectContaining({ source: 'keyboard', word_count: 2 }),
-        },
-      ]);
+      expect(mockProductEvents.dictations()).toEqual([]);
     },
   );
 

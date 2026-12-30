@@ -9,6 +9,7 @@ struct DirectDictationConfig: Equatable {
   /// Where the take is transcribed. Only `.cloud` carries a server: OpenAI's address is fixed in
   /// `DirectDictationRequests`, and a Local snapshot has no URL to send anything to.
   enum Engine: Equatable {
+    case tinyASR(language: String)
     case cloud(apiBaseURL: URL)
     case openAI(model: String, cleanup: OpenAICleanup?)
     case local(model: DirectLocalModel, languageHint: String?)
@@ -110,6 +111,15 @@ struct DirectDictationConfig: Equatable {
   /// keyboard asks iOS to resume it afterwards. False keeps the handoff, which mixes with it.
   var pausesOtherAudio = false
 
+  // A keyboard-only choice has no provider, account, cleanup or upload credentials.
+  static func tinyASR(_ language: String) -> Self {
+    Self(userId: "offline-tinyasr", engine: .tinyASR(language: language),
+      appVersion: nil, language: language,
+      cleanup: Cleanup(enabled: false, language: nil, toneApplies: false),
+      dictionary: Dictionary(personal: [], shared: [], prompt: ""), snippets: [],
+      translation: Translation(enabled: false, prompt: ""))
+  }
+
   var openAIModel: String? {
     if case let .openAI(model, _) = engine { return model }
     return nil
@@ -132,7 +142,7 @@ struct DirectDictationConfig: Equatable {
       return record.engine == DirectDictationRecord.openAIEngine && record.openAIModel == openAIModel
         && record.openAICleanupModel == openAICleanup?.model
         && record.openAIAppleCleanup == (appleCleanup != nil)
-    case .local:
+    case .local, .tinyASR:
       return false
     }
   }

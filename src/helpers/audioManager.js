@@ -1899,7 +1899,10 @@ class AudioManager {
             pcmTap: null,
             startedAt: Date.now(),
           };
-          if (!this.shouldUseStreaming()) this._startPreRollRecorder(value, pcmTap);
+          if (this.tinyLanguage() && pcmTap) {
+            pcmTap.attach(stream);
+            value.pcmTap = pcmTap;
+          } else if (!this.shouldUseStreaming()) this._startPreRollRecorder(value, pcmTap);
           if (!value.pcmTap) pcmTap?.close();
           return value;
         } catch (error) {
@@ -1967,6 +1970,7 @@ class AudioManager {
   // stream and every cloud lane wants the smaller WebM, so those get none.
   _startPcmTap() {
     const settings = getSettings();
+    if (this.tinyLanguage()) return new PcmTap(this.getWorkletBlobUrl());
     const { useLocalWhisper, localTranscriptionProvider, parakeetModel } = settings;
     const offlineLocal =
       useLocalWhisper &&
@@ -2130,6 +2134,123 @@ class AudioManager {
     }
 
     return stream;
+  }
+
+  tinyLanguage() {
+    return getSettings().useLocalWhisper && typeof localStorage !== "undefined"
+      ? localStorage.getItem("tinyASRLanguage") : null;
+  }
+
+  tinyUsePersonalVocab() {
+    return typeof localStorage !== "undefined" &&
+      localStorage.getItem("tinyASRUsePersonalVocab") === "1";
+  }
+
+  async retryTiny(sessionId, language) {
+    if (!sessionId || !language) return null;
+    return window.electronAPI.tinyASRRetry(sessionId, language, {
+      usePersonalVocabulary: this.tinyUsePersonalVocab(),
+    });
+  }
+
+  async discardTiny(sessionId) {
+    if (!sessionId) return false;
+    return window.electronAPI.tinyASRDiscard(sessionId);
+  }
+
+  async startTiny(language, sameOwner) {
+    if (this._disposed || this.isRecording || this.isProcessing || this._tiny || !sameOwner()) return false;
+    const id = crypto.randomUUID();
+    const api = window.electronAPI;
+    const take = { id, sameOwner };
+    this._tiny = take;
+    this._startInProgress = true;
+    try {
+      // The helper snapshots the destination while the already-started mic buffers pre-roll.
+      const started = api
+        .tinyASRStart(id, language, {
+          usePersonalVocabulary: this.tinyUsePersonalVocab(),
+          retainForRetry: true,
+        })
+        .catch(() => false);
+      take.prepared = await this.preparedMicCapture.take();
+      if (!(await started) || !take.prepared?.pcmTap || this._tiny !== take || !sameOwner() ||
+          this._disposed || Date.now() - take.prepared.startedAt > PRE_ROLL_MAX_AGE_MS) {
+        throw new Error("Unable to start TinyASR");
+      }
+      const { stream, pcmTap } = take.prepared;
+      pcmTap.streamTo((bytes) => api.tinyASRChunk(id, bytes));
+      take.timer = setTimeout(() => {
+        if (this._tiny === take) this.stopRecording();
+      }, 239000);
+      take.track = stream.getAudioTracks()[0];
+      take.track.onended = () => {
+        if (this._tiny === take) this._cancelTiny(true);
+      };
+      this.isRecording = true;
+      this.onStateChange?.({ isRecording: true, isProcessing: false, micCaptureStatus: "active" });
+      return true;
+    } catch {
+      if (this._tiny === take) this._cancelTiny(true);
+      else {
+        this._disposePrepared(take.prepared);
+        void api.tinyASREnd(id, false).catch(() => {});
+      }
+      return false;
+    } finally {
+      this._startInProgress = false;
+    }
+  }
+
+  _releaseTinyMic(take) {
+    clearTimeout(take.timer);
+    if (take.track) take.track.onended = null;
+    this._disposePrepared(take.prepared);
+    take.prepared = null;
+  }
+
+  _cancelTiny(report = false) {
+    const take = this._tiny;
+    this._tiny = null;
+    this._releaseTinyMic(take);
+    void window.electronAPI.tinyASREnd(take.id, false).catch(() => {});
+    this.isRecording = this.isProcessing = false;
+    this.onStateChange?.({ isRecording: false, isProcessing: false, micCaptureStatus: "inactive" });
+    if (report) this.onError?.({ code: "TINY_ASR" });
+    return true;
+  }
+
+  async _finishTiny(take) {
+    this.isRecording = false;
+    this.isProcessing = true;
+    this.onStateChange?.({ isRecording: false, isProcessing: true, micCaptureStatus: "inactive" });
+    try {
+      const covered = await take.prepared.pcmTap.stop();
+      if (this._tiny !== take) return;
+      this._releaseTinyMic(take);
+      if (!covered || !take.sameOwner()) return this._cancelTiny(true);
+      const result = await window.electronAPI.tinyASREnd(take.id, true);
+      if (this._tiny !== take) return;
+      this._tiny = null;
+      this.isProcessing = false;
+      this.onStateChange?.({ isRecording: false, isProcessing: false, micCaptureStatus: "inactive" });
+      if ((!result?.inserted || result?.uncertain) && take.sameOwner()) {
+        this.onError?.({
+          code: "TINY_ASR",
+          sessionId: take.id,
+          transcript: result?.text,
+          reason: result?.reason,
+          detectedLanguage: result?.detectedLanguage,
+          confidence: result?.confidence,
+          uncertain: result?.uncertain === true,
+          canRetry: result?.canRetry === true,
+          candidates: result?.candidates || [],
+          inserted: result?.inserted === true,
+        });
+      }
+    } catch {
+      if (this._tiny === take) this._cancelTiny(true);
+    }
   }
 
   async startRecording(
@@ -2598,6 +2719,11 @@ class AudioManager {
   }
 
   stopRecording() {
+    if (this._tiny) {
+      if (!this.isRecording) return false;
+      void this._finishTiny(this._tiny);
+      return true;
+    }
     if (this._batchStopRequested) return false;
     this.micRecovery.stop();
     if (this._rotatingBatchRecorder) {
@@ -2653,6 +2779,7 @@ class AudioManager {
   }
 
   cancelRecording() {
+    if (this._tiny) return this._cancelTiny();
     this._cancelActivationCapture(this._takeActivationCapture());
     this.micRecovery.stop();
     if (this._rotatingBatchRecorder) {
@@ -2847,6 +2974,7 @@ class AudioManager {
   }
 
   cancelProcessing() {
+    if (this._tiny) return this._cancelTiny();
     this._cancelActivationCapture(this._activeProcessingPipeline?.activationCapture);
     if (this.isProcessing) {
       if (this._connectingCaptureStop && this.streamingStartInProgress) {
@@ -5637,6 +5765,36 @@ class AudioManager {
       const postTranscription = async () => {
         let res;
         try {
+          if (typeof window !== "undefined" && window.electronAPI?.providerHttpFetch) {
+            const formParts = [];
+            for (const [name, value] of formData.entries()) {
+              if (value && typeof value === "object" && typeof value.arrayBuffer === "function") {
+                formParts.push({
+                  name,
+                  filename: value.name || "audio.webm",
+                  contentType: value.type || "application/octet-stream",
+                  bytes: await value.arrayBuffer(),
+                });
+              } else {
+                formParts.push({ name, value: String(value) });
+              }
+            }
+            const proxied = await window.electronAPI.providerHttpFetch({
+              url: endpoint,
+              method: "POST",
+              headers: request.headers,
+              formParts,
+              redirect: request.redirect === "error" ? "manual" : request.redirect,
+            });
+            if (proxied.type === "opaqueredirect") {
+              throw providerError(PROVIDER_ERROR_CODES.REDIRECTED, providerErrorContext);
+            }
+            return new Response(proxied.bodyText, {
+              status: proxied.status,
+              statusText: proxied.statusText,
+              headers: proxied.headers,
+            });
+          }
           res = await fetch(endpoint, {
             method: "POST",
             headers: request.headers,
@@ -8959,6 +9117,7 @@ class AudioManager {
 
   cleanup() {
     this._disposed = true;
+    if (this._tiny) this._cancelTiny();
     this._cancelActivationCapture(this._takeActivationCapture());
     // Read before cleanupStreaming ends the session below.
     const streamingProvider = this.getStreamingProvider(this.getActiveStreamingProviderName());

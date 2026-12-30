@@ -13,10 +13,12 @@ jest.mock('@/data', () => ({
     return mockSpaces;
   },
 }));
-jest.mock('@sentry/react-native', () => ({
-  captureMessage: jest.fn(),
-  captureException: jest.fn(),
-  addBreadcrumb: jest.fn(),
+jest.mock('@/lib/sentry', () => ({
+  Sentry: {
+    captureMessage: jest.fn(),
+    captureException: jest.fn(),
+    addBreadcrumb: jest.fn(),
+  },
 }));
 jest.mock('@/store/useAuthStore', () => ({
   useAuthStore: { getState: () => ({ user: { id: 'account' }, sessionCookie: 'session' }) },

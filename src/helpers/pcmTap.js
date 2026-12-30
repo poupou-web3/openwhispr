@@ -87,6 +87,10 @@ export class PcmTap {
       this._chunks = [];
       return;
     }
+    if (this._sink) {
+      this._sink(chunk.buffer);
+      return;
+    }
     this._chunks.push(chunk);
     if (
       this._onCheckpoint &&
@@ -97,6 +101,14 @@ export class PcmTap {
       this._nextCheckpointSamples = this._samples + CHECKPOINT_STEP_SAMPLES;
       this._sendCheckpoint();
     }
+  }
+
+  // Deliver pre-roll once, then stream future frames without building a WAV.
+  streamTo(sink) {
+    this._onCheckpoint = null;
+    this._sink = sink;
+    for (const chunk of this._chunks) sink(chunk.buffer);
+    this._chunks = [];
   }
 
   _sendCheckpoint() {
@@ -153,14 +165,17 @@ export class PcmTap {
       attachedAt !== null &&
       total >= ((this._now() - attachedAt - COVERAGE_TOLERANCE_MS) / 1000) * SAMPLE_RATE;
     const sessionId = this._hasSession ? this._sessionId : null;
+    const streaming = !!this._sink;
     this.close();
     if (!flushed || dropped || !covered || total === 0) return null;
+    if (streaming) return true;
     const wav = buildWav(concatInt16Chunks(chunks, total), SAMPLE_RATE);
     if (sessionId) wav.sessionId = sessionId;
     return wav;
   }
 
   close() {
+    this._sink = null;
     this._closed = true;
     this._onCheckpoint = null;
     this._chunks = [];

@@ -5,7 +5,7 @@ import { SyncCancelledError, type SyncCheckpoint } from './syncContext';
 export function createSyncContext(): { checkpoint: SyncCheckpoint; dispose: () => void } {
   const { user, sessionCookie } = useAuthStore.getState();
   const userId = user?.id;
-  const backupEnabled = useConfigStore.getState().config?.cloudBackupEnabled ?? true;
+  const backupEnabled = useConfigStore.getState().config?.cloudBackupEnabled ?? false;
   let identityChanged = false;
   let backupDisabled = false;
   const unsubscribeAuth = useAuthStore.subscribe((state) => {

@@ -29,19 +29,9 @@ import AuthScreen from '@/screens/AuthScreen';
 import { OnboardingFlow } from '@/screens/onboarding/OnboardingFlow';
 import { AnimatedSplash } from '@/components/features/AnimatedSplash';
 import { useKeyboardHandoff } from '@/hooks/useKeyboardHandoff';
-import { useRevenueCatIdentity } from '@/hooks/useRevenueCatIdentity';
-import { useAffiliateAttribution } from '@/hooks/useAffiliateAttribution';
 import { useAnonymousOnboardingSession } from '@/hooks/useAnonymousOnboardingSession';
 import { useGuestPrivateMode } from '@/hooks/useGuestPrivateMode';
 import { runMigrations } from '@/db/migrate';
-import { initSentry, Sentry } from '@/lib/sentry';
-import {
-  initAppsFlyer,
-  recheckAppsFlyerTrackingAuthorization,
-  refreshAppsFlyerTrackingAuthorization,
-} from '@/lib/appsflyer';
-import { initSyncTriggers } from '@/sync/syncEngine';
-import { initProductEvents } from '@/lib/productEvents';
 import { getCachedSession, type CachedSession } from '@/lib/authClient';
 import { PermissionAlertMount } from '@/components/ui/PermissionAlert';
 import { MeetingInProgressBar } from '@/components/notes/MeetingInProgressBar';
@@ -59,13 +49,10 @@ import {
   startSharedCallImportOwnerSync,
 } from '@/lib/sharedCallImport';
 import { consumePendingSharedImportId } from '@/lib/sharedCallImportLink';
-import { startKeyboardFullAccessProbe } from '@/lib/keyboardFullAccessProbe';
 import { OpenWhisprSuperwallProvider } from '@/components/superwall/OpenWhisprSuperwallProvider';
 import { eraseProviderCredentialsFromPreviousInstall } from '@/services/providers/ProviderCredentials';
 import { useHorizontalSafeAreaStyle } from '@/components/ui/horizontalSafeArea';
 
-initSentry();
-initAppsFlyer();
 runMigrations();
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -76,9 +63,7 @@ function RootLayout() {
     session: CachedSession | null;
   }>({ ready: false, session: null });
   useKeyboardHandoff(keyboardStartup.ready, keyboardStartup.session);
-  useRevenueCatIdentity();
   useAnonymousOnboardingSession();
-  useAffiliateAttribution();
   useGuestPrivateMode();
 
   const [fontsLoaded] = useFonts({
@@ -152,9 +137,6 @@ function RootLayout() {
     let stopAgent: (() => void) | undefined;
     let stopDirect: (() => void) | undefined;
     let stopTyping: (() => void) | undefined;
-    let stopFullAccessProbe: (() => void) | undefined;
-    // Waits for config to hydrate so the probe's Sentry events respect the
-    // user's Usage Analytics preference rather than the pre-hydration default.
     const startIfHydrated = (state: { config: unknown; isLoading: boolean }): void => {
       if (started) return;
       if (state.config !== null && !state.isLoading) {
@@ -164,7 +146,6 @@ function RootLayout() {
         stopAgent = startKeyboardAgentSync();
         stopDirect = startKeyboardDirectSync();
         stopTyping = startKeyboardTypingSync();
-        stopFullAccessProbe = startKeyboardFullAccessProbe();
       }
     };
 
@@ -177,14 +158,10 @@ function RootLayout() {
       stopAgent?.();
       stopDirect?.();
       stopTyping?.();
-      stopFullAccessProbe?.();
     };
   }, []);
 
-  useEffect(() => {
-    initSyncTriggers();
-    initProductEvents();
-  }, []);
+  // Offline-first fork: background sync triggers and product telemetry are disabled.
 
   // Keeps the keyboard's copy of the session in step with sign-in, sign-out and account changes.
   useEffect(() => startKeyboardCredentialSync(), []);
@@ -259,41 +236,7 @@ function RootLayout() {
     }
   }, [appReady, onboardingFinished, user, isGuest]);
 
-  // Keep the current screen in place on warm resume (background→foreground),
-  // refreshing ATT and any in-flight billing session. Tracking an actual
-  // 'background' first keeps transient 'inactive' flickers (control center,
-  // notifications, StoreKit/Face ID sheets) to a lightweight ATT recheck.
-  useEffect(() => {
-    let backgrounded = false;
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'background') {
-        backgrounded = true;
-        return;
-      }
-      const reportAttError = (error: unknown): void => {
-        Sentry.captureException(error);
-      };
-      if (state === 'active' && !backgrounded) {
-        // An inactive return (the StoreKit sheet, Face ID, or a paywall's own
-        // tracking prompt) re-reads ATT without the stop and pending window of a
-        // full refresh, so a purchase completing right now keeps its link.
-        recheckAppsFlyerTrackingAuthorization().catch(reportAttError);
-      }
-      if (state === 'active' && backgrounded) {
-        backgrounded = false;
-        // ATT can change in iOS Settings while the app is backgrounded. Reapply
-        // that system decision before allowing any further attribution events.
-        refreshAppsFlyerTrackingAuthorization().catch(reportAttError);
-        const { refreshUsage } = resolveResumeAction();
-        if (refreshUsage) {
-          const usageStore = useUsageStore.getState();
-          usageStore.endBillingSession();
-          usageStore.load(true);
-        }
-      }
-    });
-    return () => sub.remove();
-  }, []);
+  // No ATT refresh or billing reconciliation on foreground resume in this offline fork.
 
   const renderInner = () => {
     if (!appReady) return null;
@@ -407,4 +350,4 @@ export function RootStack({
   );
 }
 
-export default Sentry.wrap(RootLayout);
+export default RootLayout;

@@ -104,16 +104,17 @@ export function CreateAccountStep(): ReactElement {
     if (shouldAutoAdvance) void continueOnce();
   }, [continueOnce, shouldAutoAdvance]);
 
-  // Keep an anonymous session alive across the skip; when no session exists, enter guest mode
-  // and advance (Cloud mode doesn't auto-advance on isGuest, so continueOnce handles both modes).
+  // Skipping enters local guest mode cleanly (never retains an anonymous server session).
   const handleSkip = useCallback(async () => {
     if (isLoading || isCheckingEmail) return;
     safeHaptics('light');
-    if (user || isGuest) {
+    if (user && !user.isAnonymous) {
       await continueOnce();
       return;
     }
-    await continueAsGuest();
+    if (!isGuest || user?.isAnonymous) {
+      await continueAsGuest();
+    }
     await continueOnce();
   }, [continueAsGuest, continueOnce, isCheckingEmail, isGuest, isLoading, user]);
 

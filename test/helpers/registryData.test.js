@@ -4,7 +4,9 @@ const seed = require("../../src/models/modelRegistryData.json");
 
 test("one atomic update reaches CJS helpers, ESM readers and derived model lists", async () => {
   const store = require("../../src/models/registryData.js");
-  const esm = await import("../../src/models/registryData.js");
+  const esm = await import("../../src/models/registryData.js").then((m) =>
+    m.getRegistryData ? m : m.default
+  );
   const { listLocalTranscriptionModels } = require("../../src/helpers/localTranscriptionModels");
   const { getASRModelOrganization } = require("../../src/helpers/localASROrganization.ts");
   const models = require("../../src/models/ModelRegistry.ts");
@@ -111,7 +113,9 @@ test("one atomic update reaches CJS helpers, ESM readers and derived model lists
 });
 
 test("the same version can clear pending, but never set it or replay an old snapshot", async () => {
-  const store = await import("../../src/models/registryData.js");
+  const store = await import("../../src/models/registryData.js").then((m) =>
+    m.getRegistryVersion ? m : m.default
+  );
   const version = store.getRegistryVersion() + 1;
   let notified = 0;
   const unsubscribe = store.subscribeRegistry(() => notified++);
@@ -130,7 +134,9 @@ test("the same version can clear pending, but never set it or replay an old snap
 });
 
 test("a malformed catalog never throws, and every reader still gets lists", async () => {
-  const store = await import("../../src/models/registryData.js");
+  const store = await import("../../src/models/registryData.js").then((m) =>
+    m.getRegistryVersion ? m : m.default
+  );
   const data = structuredClone(seed);
   delete data.localProviders[0].models;
   data.localProviders.push(null);

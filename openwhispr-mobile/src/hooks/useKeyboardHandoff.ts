@@ -234,7 +234,7 @@ export function useKeyboardHandoff(
                   }
                 : null,
             );
-      dictationCaptureRef.current = { jobId, context };
+      dictationCaptureRef.current = context ? { jobId, context } : null;
     };
 
     // The account a job starts under. Before sign-in is restored the auth store is empty, so a

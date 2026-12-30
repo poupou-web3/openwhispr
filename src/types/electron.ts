@@ -3339,6 +3339,75 @@ declare global {
         callback: (event: undefined, data: ParakeetDownloadProgressData) => void
       ) => () => void;
       checkParakeetModelStatus: (modelName: string) => Promise<ParakeetModelResult>;
+      tinyASRManage: (
+        action: "status" | "install" | "remove" | "prewarm" | "unload",
+        language: string
+      ) => Promise<{
+        ok?: boolean;
+        remainingMB: Record<string, number>;
+        remainingBytes?: Record<string, number>;
+        installedBytes?: number;
+        installedLanguages?: string[];
+        autoReady?: boolean;
+      } | null>;
+      tinyASRStart: (
+        id: string,
+        language: string,
+        options?: { usePersonalVocabulary?: boolean; retainForRetry?: boolean }
+      ) => Promise<boolean>;
+      tinyASRChunk: (id: string, bytes: ArrayBuffer) => void;
+      tinyASREnd: (
+        id: string,
+        commit: boolean
+      ) => Promise<{
+        text: string;
+        inserted: boolean;
+        method?: string;
+        reason?: string;
+        detectedLanguage?: string;
+        confidence?: number;
+        uncertain?: boolean;
+        canRetry?: boolean;
+        candidates?: string[];
+        decodeMs?: number;
+        warm?: boolean;
+      } | null>;
+      tinyASRRetry: (
+        id: string,
+        language: string,
+        options?: { usePersonalVocabulary?: boolean }
+      ) => Promise<{
+        text: string;
+        inserted: boolean;
+        method?: string;
+        reason?: string;
+        detectedLanguage?: string;
+        uncertain?: boolean;
+        canRetry?: boolean;
+        candidates?: string[];
+        decodeMs?: number;
+        warm?: boolean;
+      } | null>;
+      tinyASRDiscard: (id: string) => Promise<boolean>;
+      providerHttpFetch: (request: {
+        url: string;
+        method?: string;
+        headers?: Record<string, string>;
+        bodyText?: string;
+        formParts?: Array<
+          | { name: string; value: string }
+          | { name: string; filename: string; contentType: string; bytes: ArrayBuffer }
+        >;
+        redirect?: "follow" | "manual" | "error";
+        timeoutMs?: number;
+      }) => Promise<{
+        ok: boolean;
+        status: number;
+        statusText: string;
+        type: string;
+        headers: Record<string, string>;
+        bodyText: string;
+      }>;
       listParakeetModels: () => Promise<ParakeetModelsListResult>;
       deleteParakeetModel: (modelName: string) => Promise<ParakeetModelDeleteResult>;
       deleteAllParakeetModels: () => Promise<{

@@ -53,7 +53,7 @@ export default function PrivacyDataScreen() {
   const clearTranscripts = useTranscriptStore((s) => s.clearTranscripts);
   const [isClearingHistory, setIsClearingHistory] = useState(false);
   const clearingHistoryRef = useRef(false);
-  const cloudBackupEnabled = config?.cloudBackupEnabled ?? true;
+  const cloudBackupEnabled = config?.cloudBackupEnabled ?? false;
   const usageAnalytics = config?.usageAnalyticsEnabled ?? true;
   const signedIn = !!user && !isGuest;
   const paidPlanRequired = usage ? !usage.isSubscribed : subscriptionRequired;

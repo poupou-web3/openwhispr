@@ -17,6 +17,7 @@ import { getPreferredTranscriptionLanguages } from '@/lib/transcriptionLanguage'
 import { getLocalModelCatalog, type LocalModelCatalogEntry } from '@/lib/localModelCatalog';
 import { localModelCoversLanguages } from '@/services/transcription/localEngine';
 import { getPrivateModeUnavailableMessage } from '@/lib/privateMode';
+import { TinyASRKeyboard } from '@/components/settings/TinyASRKeyboard';
 
 function formatModelSize(bytes: number): string {
   return `~${Math.round(bytes / (1024 * 1024))} MB`;
@@ -153,11 +154,11 @@ export function PrivateDownloadStep() {
         progress={stepProgress}
         onBack={goBack}
         title="Local Mode setup needs another try"
-        subtitle={discoveryError}
-        ctaLabel="Retry model selection"
-        onCta={() => setDiscoveryAttempt((attempt) => attempt + 1)}
-        secondaryCtaLabel="Use Cloud instead"
-        onSecondaryCta={switchToCloud}
+        subtitle={`${discoveryError} You can continue offline now and download TinyASR or local packs later in Settings.`}
+        ctaLabel="Continue offline"
+        onCta={() => chooseOnboardingMode('private', 'private-download')}
+        secondaryCtaLabel="Retry model selection"
+        onSecondaryCta={() => setDiscoveryAttempt((attempt) => attempt + 1)}
       />
     );
   }
@@ -165,9 +166,8 @@ export function PrivateDownloadStep() {
   const done = recommended?.downloaded === true || status === 'completed';
   const preparing = status === 'preparing';
   const transferActive = status === 'downloading' || preparing;
-  // Wait until model discovery finishes and transfer has actually started (or completed)
-  // so leaving early never unmounts before startDownload runs.
-  const canContinue = Boolean(recommended) && (done || transferActive);
+  // Never trap an offline user in onboarding: allow continuing offline to download TinyASR packs later.
+  const canContinue = true;
   const percent = done ? 100 : Math.round(progress * 100);
   const modelTitle = recommended?.title ?? 'On-device model';
   const modelSize = recommended ? formatModelSize(recommended.sizeBytes) : '';
@@ -265,6 +265,9 @@ export function PrivateDownloadStep() {
               <Text className="text-[13px] font-semibold text-primary">Try again</Text>
             </Pressable>
           ) : null}
+        </View>
+        <View className="mt-4">
+          <TinyASRKeyboard />
         </View>
       </View>
     </OnboardingShell>

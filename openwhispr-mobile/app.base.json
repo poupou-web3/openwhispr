@@ -44,6 +44,9 @@
         ]
       },
       "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyTrackingDomains": [],
+        "NSPrivacyCollectedDataTypes": [],
         "NSPrivacyAccessedAPITypes": [
           {
             "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
@@ -87,14 +90,6 @@
           "enableBackgroundRecording": true
         }
       ],
-      [
-        "@sentry/react-native/expo",
-        {
-          "url": "https://sentry.io/",
-          "project": "react-native",
-          "organization": "herotools-inc"
-        }
-      ],
       "expo-apple-authentication",
       "./plugins/provider-networking/withProviderNetworking",
       "./plugins/ios-cxx-standard/withIosCxxStandard",
@@ -129,15 +124,7 @@
         {
           "color": "#4577E9"
         }
-      ],
-      [
-        "expo-tracking-transparency",
-        {
-          "userTrackingPermission": "Allow tracking to help us measure which ads lead to OpenWhispr installs and subscriptions. Your voice and text are never used for advertising."
-        }
-      ],
-      "react-native-appsflyer",
-      "./plugins/app-delegate-links/withAppDelegateLinks"
+      ]
     ],
     "experiments": {
       "reactCompiler": true
@@ -180,7 +167,8 @@
       "policy": "appVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/8447d067-4553-472a-8783-554c3adc2352"
+      "enabled": false,
+      "checkAutomatically": "NEVER"
     }
   }
 }

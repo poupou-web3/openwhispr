@@ -145,7 +145,7 @@ export function NoteShareSheet({ noteId, onClose, onFlushDraft, onExport }: Note
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const scheme = useColorScheme();
-  const cloudBackupEnabled = useConfigStore((state) => state.config?.cloudBackupEnabled ?? true);
+  const cloudBackupEnabled = useConfigStore((state) => state.config?.cloudBackupEnabled ?? false);
   const setNotePrivacy = useNotesStore((state) => state.setNotePrivacy);
   const spaces = useNotesStore((state) => state.spaces);
   const usage = useUsageStore((state) => state.usage);

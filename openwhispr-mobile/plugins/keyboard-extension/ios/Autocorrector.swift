@@ -248,6 +248,8 @@ final class Autocorrector {
   var learned: SupplementaryWords
   /// Words whose correction the user undid: never corrected again this session.
   var keptAsTyped: Set<String> = []
+  /// Opt-in, erasable personal vocabulary mapped by case/diacritic-folded key → canonical form.
+  private var personalVocabulary: [String: String] = [:]
   private let soundAlikes: Set<UInt32>
   private var keyCentres: [(code: UInt16, x: Double, y: Double)] = []
 
@@ -255,6 +257,23 @@ final class Autocorrector {
   /// it stays as typed.
   func keepAsTyped(_ word: String) {
     keptAsTyped.insert(word.replacingOccurrences(of: "\u{2019}", with: "'").lowercased())
+  }
+
+  private static func foldPersonalKey(_ word: String) -> String {
+    word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+  }
+
+  func setPersonalVocabulary(_ words: [String]) {
+    var map: [String: String] = [:]
+    for word in words {
+      let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard trimmed.count >= 2, trimmed.count <= 64 else { continue }
+      let key = Self.foldPersonalKey(trimmed)
+      if map[key] == nil {
+        map[key] = trimmed
+      }
+    }
+    personalVocabulary = map
   }
 
   init(lexicon: TypingLexicon, language: TypingLanguage, geometry: KeyGeometry) {
@@ -405,6 +424,14 @@ final class Autocorrector {
     let spatial = spatialInfo(for: key, tapPoints: tapPoints)
     let previousID = sentenceStart ? TypingLexicon.sentenceStart : previous.flatMap { lexicon.id(of: $0) }
     let shape = CaseShape(of: typed)
+
+    // Opt-in personal dictionary terms always restore canonical casing/diacritics
+    // (e.g. "clickhouse" → "ClickHouse", "otillo" → "ÖTILLÖ") and are never autocorrected away.
+    if let canonical = personalVocabulary[Self.foldPersonalKey(typed)] {
+      result.typedIsKnown = true
+      result.replacement = canonical == typed ? nil : canonical
+      return result
+    }
 
     // The typed word itself. Smart quotes turn "'" into "\u{2019}"; match against the
     // lexicon's straight apostrophes so "aujourd’hui" and "don’t" stay known.

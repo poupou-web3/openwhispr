@@ -42,8 +42,6 @@ export const STEP_ORDER: readonly OnboardingStepId[] = [
   'privacy-mode',
   'private-download',
   'create-account',
-  'tracking-permission',
-  'paywall',
 ];
 
 export interface OnboardingRouteOptions {
@@ -254,11 +252,11 @@ export const useOnboardingStore = create<OnboardingStore>((set, get) => {
           if (version < 3) tutorialCompleted = true;
           step = 'create-account';
         }
-        // v3 graduation was the final step after create-account & ATT; resume at ATT (which
-        // auto-finishes if already attempted) rather than re-asking signup.
+        // v3 graduation was the final step after create-account & ATT; resume at create-account
+        // since tracking-permission is removed in this offline fork.
         if (version === 3 && rawStep === 'graduation') {
           tutorialCompleted = true;
-          step = 'tracking-permission';
+          step = 'create-account';
         }
       }
 

@@ -35,11 +35,19 @@ const RESOURCE_FILES = [
   'lexicon-es.bin',
   'lexicon-fr.bin',
   'lexicon-zh.bin',
+  'ngrams-en.tsv',
+  'ngrams-es.tsv',
+  'ngrams-fr.tsv',
   'emoji.bin',
 ];
 // Copied from ios/ into the generated project and wired into the keyboard target. `source`
 // is the path inside ios/ when it differs from the name the file gets in the project.
+const tinyFramework = path.resolve(__dirname, '../../modules/tiny-asr/ios/CTinyASR.xcframework');
 const EXTENSION_FILES = [
+  { name: 'KeyboardTinyASR.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
+  ...['TinyASRModels.swift', 'TinyASRSpeech.swift'].map(name => ({
+    name, fileType: 'sourcecode.swift', phase: 'Sources', source: '../../../modules/tiny-asr/ios/' + name,
+  })),
   { name: 'KeyboardViewController.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'KeyboardCapitalization.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'KeyboardOptionsMenu.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
@@ -62,6 +70,7 @@ const EXTENSION_FILES = [
   { name: 'KeyboardAppleCleanupRunner.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'KeyGeometry.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'TypingLexicon.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
+  { name: 'ContextualPredictor.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'Autocorrector.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'TypingSession.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
   { name: 'TypingSettings.swift', fileType: 'sourcecode.swift', phase: 'Sources' },
@@ -560,6 +569,15 @@ function withKeyboardExtension(config) {
       OPENWHISPR_CONTAINING_APP_BUNDLE_ID: environment.iosBundleIdentifier,
     };
 
+    // The Rust static archive is also linked by the app pod. The extension is a separate binary.
+    if (fs.existsSync(tinyFramework)) {
+      for (const [sdk, slice] of [['iphoneos', 'ios-arm64'], ['iphonesimulator', 'ios-arm64-simulator']]) {
+        const dir = '$(SRCROOT)/../modules/tiny-asr/ios/CTinyASR.xcframework/' + slice;
+        buildSettings['"SWIFT_INCLUDE_PATHS[sdk=' + sdk + '*]"'] = '"$(inherited) ' + dir + '/Headers"';
+        buildSettings['"LIBRARY_SEARCH_PATHS[sdk=' + sdk + '*]"'] = '"$(inherited) ' + dir + '"';
+      }
+      buildSettings.OTHER_LDFLAGS = '"$(inherited) -lc++ -lz -ltinyasr -weak_framework FoundationModels"';
+    }
     if (developmentTeamId) {
       buildSettings.DEVELOPMENT_TEAM = developmentTeamId;
     }

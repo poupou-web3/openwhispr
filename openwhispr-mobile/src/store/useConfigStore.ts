@@ -21,11 +21,13 @@ interface ConfigState {
 }
 
 const defaultConfig: UserConfig = {
-  defaultMode: 'cloud',
+  defaultMode: 'private',
   appleLocalIntelligenceEnabled: true,
   localModeUpgraded: true,
   noteChatSplit: true,
   notesLocalModeSplit: true,
+  usageAnalyticsEnabled: false,
+  cloudBackupEnabled: false,
 };
 
 let pendingConfigOperation: Promise<void> = Promise.resolve();

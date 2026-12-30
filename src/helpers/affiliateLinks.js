@@ -12,11 +12,8 @@ function setAccountScope(accountId, generation) {
 }
 
 function configuration() {
-  const domain = process.env.OPENWHISPR_AFFILIATE_DOMAIN;
-  return process.env.OPENWHISPR_AFFILIATE_ENABLED === "true" &&
-    ["try.openwhispr.com", "open-whispr-affiliate-sandbox.dub.link"].includes(domain)
-    ? { domain }
-    : null;
+  // Hard-disabled in this offline privacy-hardened fork (no Dub.co affiliate tracking).
+  return null;
 }
 function parseLink(value, domain) {
   if (typeof value !== "string" || value.length > 2048) return null;

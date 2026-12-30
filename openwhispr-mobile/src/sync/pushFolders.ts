@@ -4,7 +4,7 @@ import {
 } from './teamSpacesCapability';
 import { privateWorkspaceOf } from '@/lib/privateWorkspaces';
 import { SyncCancelledError, uncheckedSync, type SyncCheckpoint } from './syncContext';
-import * as Sentry from '@sentry/react-native';
+import { Sentry } from '@/lib/sentry';
 import { notesRepository, spacesRepository } from '@/data';
 import {
   batchCreateFolders,

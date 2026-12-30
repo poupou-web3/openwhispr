@@ -211,11 +211,16 @@ export default function OpenAICompatiblePanel({
         }
 
         const fetchModelOptions = async (base: string): Promise<ModelOption[]> => {
-          const response = await fetch(buildApiUrl(base, "/models"), {
-            method: "GET",
-            headers,
-            signal: controller.signal,
-          });
+          const targetUrl = buildApiUrl(base, "/models");
+          const response = window.electronAPI?.providerHttpFetch
+            ? await window.electronAPI
+                .providerHttpFetch({ url: targetUrl, method: "GET", headers })
+                .then((res) => new Response(res.bodyText, { status: res.status, statusText: res.statusText, headers: res.headers }))
+            : await fetch(targetUrl, {
+                method: "GET",
+                headers,
+                signal: controller.signal,
+              });
 
           if (!response.ok) {
             const errorText = await response.text().catch(() => "");

@@ -24,7 +24,7 @@ jest.mock('@/db', () => ({
     return mockDatabase;
   },
 }));
-jest.mock('@sentry/react-native', () => ({ captureException: jest.fn() }));
+jest.mock('@/lib/sentry', () => ({ Sentry: { captureException: jest.fn() } }));
 jest.mock('@/data/remote/notesApi', () => ({ deleteNote: jest.fn() }));
 jest.mock('@/store/useProcessingModeStore', () => ({
   useProcessingModeStore: { getState: () => ({ activeMode: 'cloud' }) },

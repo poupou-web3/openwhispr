@@ -160,6 +160,7 @@ test("a damaged cache falls back to its backup, and with neither the app fetches
   await backup.loader.start();
   assert.equal(backup.loader.getSnapshot().manifestVersion, 3);
   assert.equal(backup.applied.at(-1).pending, true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   await answered;
   await backup.loader.refresh();
   assert.equal(backup.applied.at(-1).pending, false, "settled by the verified fetch");
@@ -184,6 +185,7 @@ test("a damaged cache falls back to its backup, and with neither the app fetches
     fs.writeFileSync(missing.config.cachePath, "{");
     void missing.loader.start();
   });
+  await new Promise((resolve) => setTimeout(resolve, 10));
   await fetched;
 });
 
@@ -469,4 +471,33 @@ test("by default the catalog loads through the guard-exempt asset session", asyn
   await x.loader.refresh();
   assert.equal(requested.length, 1);
   assert.equal(x.applied.at(-1).manifestVersion, 2);
+});
+
+test("without OPENWHISPR_MODEL_REGISTRY_MODE=remote, the catalog stays bundled-only with zero fetch calls", async (t) => {
+  const prev = process.env.OPENWHISPR_MODEL_REGISTRY_MODE;
+  delete process.env.OPENWHISPR_MODEL_REGISTRY_MODE;
+  t.after(() => {
+    if (prev === undefined) delete process.env.OPENWHISPR_MODEL_REGISTRY_MODE;
+    else process.env.OPENWHISPR_MODEL_REGISTRY_MODE = prev;
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "registry-offline-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let fetches = 0;
+  const loader = createRegistryLoader({
+    cachePath: path.join(dir, "registry.json"),
+    bundledSnapshot: { data: seed, manifestVersion: 1 },
+    clientContract: CLIENT,
+    trustedKeys,
+    appVersion: "1.12.0",
+    applySnapshot: () => {},
+    fetch: async () => {
+      fetches += 1;
+      return new Response(signed(2));
+    },
+  });
+  t.after(() => loader.stop());
+  await loader.start();
+  await loader.refresh();
+  assert.equal(fetches, 0);
+  assert.equal(loader.getSnapshot().manifestVersion, 1);
 });

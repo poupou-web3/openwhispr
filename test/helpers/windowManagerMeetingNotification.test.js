@@ -42,8 +42,12 @@ class FakeBrowserWindow extends EventEmitter {
     this.loadUrlCount = 0;
     this.showCount = 0;
     this.ignoreMouseEvents = [];
+    this.windowOpenHandler = null;
     this.webContents = Object.assign(new EventEmitter(), {
       send: (channel, payload) => this.messages.push({ channel, payload }),
+      setWindowOpenHandler: (handler) => {
+        this.windowOpenHandler = handler;
+      },
     });
     createdWindows.push(this);
   }
@@ -242,6 +246,8 @@ function installFakeTimers() {
   };
 }
 
+const activeNotificationManagers = new Set();
+
 test.beforeEach(() => {
   createdWindows.length = 0;
   tokenState = { token: null, generation: 0 };
@@ -251,6 +257,13 @@ test.beforeEach(() => {
   cursorPoint = { x: -10000, y: -10000 };
   plasmaCorrections.clear();
   plasmaRefreshes = 0;
+});
+
+test.afterEach(() => {
+  for (const manager of activeNotificationManagers) {
+    manager.dismissMeetingNotification();
+  }
+  activeNotificationManagers.clear();
 });
 
 test("native push-to-talk force-stops after the safety timeout", () => {
@@ -380,6 +393,9 @@ test("window creation uses the notification dimensions and position", async () =
     );
     // The payload the overlay fetches is stored verbatim.
     assert.deepEqual(manager._pendingNotificationData, notification);
+    // Navigation and window-open guards must be registered on the notification window.
+    assert.equal(typeof notificationWindow.windowOpenHandler, "function");
+    assert.equal(notificationWindow.webContents.listenerCount("will-navigate"), 1);
 
     notificationWindow.loadDeferred.resolve();
     await showPromise;
@@ -651,6 +667,7 @@ test("manual meeting starts fail closed like the meeting hotkey", async () => {
 });
 
 async function showOwned(manager, id = "calendar:editing") {
+  activeNotificationManagers.add(manager);
   manager.meetingDetectionEngine ||= {
     databaseManager: { activeAccountId: null },
     activeDetections: new Map(),

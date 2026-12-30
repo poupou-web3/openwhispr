@@ -36,6 +36,9 @@ struct TypingSettings: Equatable {
   /// keyboard. These rows come without typing help; French with it is the French language,
   /// on any layout.
   var swissFrenchKeys = false
+  /// Keep one QWERTY key layout across English, French, and Spanish so switching
+  /// language changes recognition/suggestions without rearranging keys.
+  var singleQwertyLayout = true
 
   static let languageKey = "keyboard_typing_language"
   /// Stored under `languageKey` for a language without typing help.
@@ -43,6 +46,7 @@ struct TypingSettings: Equatable {
   /// Stored under `languageKey` for the Swiss French keys.
   static let swissFrenchValue = "fr_CH"
   static let layoutKey = "keyboard_typing_layout"
+  static let singleQwertyLayoutKey = "keyboard_single_qwerty_layout"
   static let hapticsKey = "keyboard_haptics_enabled"
   static let barStyleKey = "keyboard_suggestion_bar_style"
   static let swipeKey = "keyboard_swipe_typing_enabled"
@@ -83,8 +87,9 @@ struct TypingSettings: Equatable {
       ? .french
       : (storedLanguage.flatMap(TypingLanguage.init(rawValue:)) ?? TypingLanguage.preferred(from: preferredLanguages))
     self.language = language
-    // Pinyin always types on QWERTY, keeping any stored Latin layout intact when switching back.
-    layout = language.composesReadings
+    singleQwertyLayout = defaults?.string(forKey: TypingSettings.singleQwertyLayoutKey) != "0"
+    // Single-QWERTY mode and pinyin always type on QWERTY, keeping any stored layout intact.
+    layout = (language.composesReadings || (singleQwertyLayout && (language == .english || language == .french || language == .spanish)))
       ? .qwerty
       : (defaults?.string(forKey: TypingSettings.layoutKey).flatMap(KeyLayoutKind.init(rawValue:))
         ?? (swissFrenchKeys ? .qwertz : language.defaultLayout(from: preferredLanguages)))

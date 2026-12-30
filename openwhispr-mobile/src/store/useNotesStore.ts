@@ -18,7 +18,7 @@ import {
 } from '@/lib/callImportAudio';
 import { create } from 'zustand';
 import * as FileSystem from 'expo-file-system/legacy';
-import * as Sentry from '@sentry/react-native';
+import { Sentry } from '@/lib/sentry';
 import { notesRepository, spacesRepository } from '@/data';
 import type { Note, Folder, NoteUpdate, Space } from '@/data';
 import type { ConflictedNote, NewSegment, Segment, Speaker, SpeakerProfile } from '@/data/types';

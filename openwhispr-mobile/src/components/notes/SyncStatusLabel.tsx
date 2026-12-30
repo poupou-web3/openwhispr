@@ -40,7 +40,7 @@ function describe(
 export function SyncStatusLabel() {
   const user = useAuthStore((s) => s.user);
   const isGuest = useAuthStore((s) => s.isGuest);
-  const cloudBackupEnabled = useConfigStore((s) => s.config?.cloudBackupEnabled ?? true);
+  const cloudBackupEnabled = useConfigStore((s) => s.config?.cloudBackupEnabled ?? false);
   const { status, lastSyncAt, lastError, subscriptionRequired, policyBlocked } = useSyncStore();
   const usage = useUsageStore((s) => s.usage);
   const loadUsage = useUsageStore((s) => s.load);

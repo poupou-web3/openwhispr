@@ -342,6 +342,7 @@ function phaseCount(project: Project, targetUuid: string, isa: string) {
 // Sorted, as phaseFiles returns them.
 const KEYBOARD_SOURCES = [
   'Autocorrector.swift',
+  'ContextualPredictor.swift',
   'DirectAppleCleanup.swift',
   'DirectAssistant.swift',
   'DirectAudioEncoder.swift',
@@ -363,6 +364,7 @@ const KEYBOARD_SOURCES = [
   'KeyboardInteractions.swift',
   'KeyboardOptionsMenu.swift',
   'KeyboardParakeetTranscriber.swift',
+  'KeyboardTinyASR.swift',
   'KeyboardViewController.swift',
   'MeetingCaptureLease.swift',
   'PinyinCandidateBarView.swift',
@@ -371,6 +373,8 @@ const KEYBOARD_SOURCES = [
   'SnippetExpander.swift',
   'SuggestionBarView.swift',
   'SwipeDecoder.swift',
+  'TinyASRModels.swift',
+  'TinyASRSpeech.swift',
   'TrackpadModel.swift',
   'TypingEngine.swift',
   'TypingLexicon.swift',
@@ -385,6 +389,9 @@ const KEYBOARD_RESOURCES = [
   'lexicon-es.bin',
   'lexicon-fr.bin',
   'lexicon-zh.bin',
+  'ngrams-en.tsv',
+  'ngrams-es.tsv',
+  'ngrams-fr.tsv',
 ];
 
 function expectKeyboardWiring(project: Project, keyboardTarget = KEYBOARD_TARGET) {
@@ -516,7 +523,9 @@ describe('withKeyboardExtension helpers', () => {
       .filter((name) => name.endsWith('.swift'));
 
     expect(
-      EXTENSION_FILES.filter((file: { phase: string }) => file.phase === 'Sources')
+      EXTENSION_FILES.filter(
+        (file: { phase: string; source?: string }) => file.phase === 'Sources' && !file.source,
+      )
         .map((file: { name: string }) => file.name)
         .sort(),
     ).toEqual(swiftFiles.sort());

@@ -105,7 +105,10 @@ enum KeyLayoutKind: String, CaseIterable {
 /// by holding s) and Spanish an ñ key after the home row. French has no accent keys; its
 /// AZERTY has an apostrophe key after n, for the elisions ("l'", "qu'") French is full of.
 enum KeyRows {
-  static func letters(language: TypingLanguage, layout: KeyLayoutKind) -> [[Character]] {
+  static func letters(language: TypingLanguage, layout: KeyLayoutKind, singleQwerty: Bool = false) -> [[Character]] {
+    if singleQwerty && (language == .english || language == .french || language == .spanish) {
+      return [Array("qwertyuiop"), Array("asdfghjkl"), Array("zxcvbnm")]
+    }
     let top: [Character], home: [Character]
     var bottom: [Character]
     switch layout {
@@ -137,7 +140,10 @@ enum KeyRows {
   /// What holding a key offers, the key's own letter left out. The first entry is what a
   /// plain hold-and-release picks on Apple's keyboard when it differs from the key.
   static func accents(
-    for letter: Character, hasDedicatedUmlauts: Bool, language: TypingLanguage? = nil
+    for letter: Character,
+    hasDedicatedUmlauts: Bool,
+    language: TypingLanguage? = nil,
+    hasDedicatedEnye: Bool = true
   ) -> [Character] {
     // The accents the language writes come first, in the order Apple's keyboard for it has
     // them, so the commonest is the nearest; the rest follow as everywhere.
@@ -151,8 +157,8 @@ enum KeyRows {
     let leading = Array(first[letter] ?? "")
     if !leading.isEmpty {
       let rest = accents(for: letter, hasDedicatedUmlauts: hasDedicatedUmlauts).filter { !leading.contains($0) }
-      // ñ has a key of its own on the Spanish rows.
-      return (letter == "n" && language == .spanish ? [] : leading) + rest
+      // Hide ñ behind n only when Spanish has a dedicated ñ key; in single-QWERTY mode keep it first.
+      return (letter == "n" && language == .spanish && hasDedicatedEnye ? [] : leading) + rest
     }
     let table: [Character: String] = [
       "a": "àáâäæãåā", "c": "çćč", "e": "èéêëēėę", "i": "îïíīįì", "l": "ł", "n": "ñń",

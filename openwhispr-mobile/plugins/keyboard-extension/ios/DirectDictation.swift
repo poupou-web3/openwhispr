@@ -76,12 +76,46 @@ enum DirectDictationState: Equatable {
   case failed(DirectFailure)
 }
 
+struct DirectTinyResult: Equatable {
+  let text: String
+  let detectedLanguage: String
+  let confidence: Float?
+  let uncertain: Bool
+  let canRetry: Bool
+  let candidates: [String]
+
+  init(
+    text: String,
+    detectedLanguage: String = "fr",
+    confidence: Float? = nil,
+    uncertain: Bool = false,
+    canRetry: Bool = false,
+    candidates: [String] = []
+  ) {
+    self.text = text
+    self.detectedLanguage = detectedLanguage
+    self.confidence = confidence
+    self.uncertain = uncertain
+    self.canRetry = canRetry
+    self.candidates = candidates
+  }
+}
+
+protocol DirectTinySession: AnyObject {
+  func push(_ pcm: Data)
+  func finish(_ completion: @escaping (Result<DirectTinyResult, Error>) -> Void)
+  func retry(language: String, completion: @escaping (Result<DirectTinyResult, Error>) -> Void)
+  func discardRetryBuffer()
+  func cancel()
+}
+
 struct DirectDependencies {
   var capture: DirectCapture
   var transport: DirectTransport
   var scheduler: DirectScheduler
   var store: DirectDictationStore
   var readConfigJSON: () -> String?
+  var isSecureField: () -> Bool = { false }
   /// The user's calendar for the assistant's own requests; nil while the app withholds it.
   var readAssistantContextJSON: () -> String? = { nil }
   /// The shared session's cookie, only when it belongs to this account.
@@ -100,6 +134,8 @@ struct DirectDependencies {
   var makeBoundary: () -> String
   /// Parakeet in the keyboard; nil where it can't run, which leaves Local snapshots ineligible.
   var localTranscriber: DirectLocalTranscriber?
+  var tinyLanguage: () -> String? = { nil }
+  var startTiny: ((String) throws -> DirectTinySession)?
   /// Apple Intelligence cleanup in the keyboard; nil when unavailable on this runtime.
   var appleCleaner: DirectAppleCleaner? = nil
   /// The app is recording a meeting (`MeetingCaptureLease`): a new take would take the
@@ -178,12 +214,14 @@ final class DirectDictation {
   /// no code path can build a request for it.
   private enum JobEngine {
     case cloud(DirectRequestContext)
+    case tinyASR(language: String)
     case local(model: DirectLocalModel, languageHint: String?)
   }
 
   private enum EligibleEngine {
     case cloud(cookie: String)
     case openAI(key: String)
+    case tinyASR(language: String)
     case local(model: DirectLocalModel, languageHint: String?)
   }
 
@@ -249,6 +287,10 @@ final class DirectDictation {
     var documentID: UUID
     var contextBefore: String?
     var writer: PcmFileWriter?
+    var tiny: DirectTinySession?
+    var pcmBytes = 0
+    var capturedMs: Int { writer?.durationMs ?? pcmBytes / 32 }
+    var fieldMoved = false
     var meter = SpeechActivityMeter()
     var hasLiveSignal = false
     var startedAtMs: Int64 = 0
@@ -329,6 +371,7 @@ final class DirectDictation {
   private struct ResultForInsertion {
     let text: String
     let place: Place
+    var manualOnly = false
   }
 
   /// An uploaded take encoded when the keyboard was covered, not yet sent.
@@ -340,6 +383,36 @@ final class DirectDictation {
 
   private var undeliveredText: ResultForInsertion? {
     didSet { reportHeldChange() }
+  }
+  private var retainedTinySession: DirectTinySession?
+  private var retainedTinyResult: DirectTinyResult?
+  var onTinyUncertain: ((DirectTinyResult) -> Void)?
+
+  func retryRetainedTiny(language: String, completion: @escaping (Result<DirectTinyResult, Error>) -> Void) {
+    guard let session = retainedTinySession else {
+      completion(.failure(CocoaError(.featureUnsupported)))
+      return
+    }
+    let place = undeliveredText?.place
+    retainedTinySession = nil
+    retainedTinyResult = nil
+    session.retry(language: language) { [weak self] result in
+      guard let self else { return }
+      if case let .success(value) = result, let place {
+        let text = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+          self.undeliveredText = ResultForInsertion(text: text, place: place, manualOnly: true)
+          self.onHeldChange?()
+        }
+      }
+      completion(result)
+    }
+  }
+
+  func discardRetainedTiny() {
+    retainedTinySession?.discardRetryBuffer()
+    retainedTinySession = nil
+    retainedTinyResult = nil
   }
 
   private var suspendedTake: SuspendedTake? {
@@ -429,6 +502,9 @@ final class DirectDictation {
     let engine: JobEngine
     let recordEngine: String
     switch eligible {
+    case let .tinyASR(language):
+      engine = .tinyASR(language: language)
+      recordEngine = "tinyasr"
     case let .cloud(cookie):
       engine = .cloud(DirectRequestContext(
         config: config, jobId: jobId, tone: tone, cookie: cookie,
@@ -464,6 +540,15 @@ final class DirectDictation {
   ) {
     let token: Int
     do {
+      let writer: PcmFileWriter?
+      let tiny: DirectTinySession?
+      if case let .tinyASR(language) = engine {
+        guard !deps.isSecureField() else { throw CocoaError(.featureUnsupported) }
+        guard let start = deps.startTiny else { throw CocoaError(.featureUnsupported) }
+        tiny = try start(language)
+        writer = nil
+      } else {
+        tiny = nil
       // The record first, so audio on disk always has an owner, and says which engine it is
       // for, so a Local take left behind is never resumed as an upload.
       try deps.store.begin(
@@ -473,7 +558,8 @@ final class DirectDictation {
         openAIModel: config.openAIModel, openAICleanupModel: config.openAICleanup?.model,
         openAIAppleCleanup: config.isOpenAI ? (config.appleCleanup != nil) : nil
       )
-      let writer = try PcmFileWriter(url: deps.store.pcmURL(jobId: jobId))
+        writer = try PcmFileWriter(url: deps.store.pcmURL(jobId: jobId))
+      }
       // Clear any waiting dictation before installing `job`, so a re-entrant `onHeldChange`
       // callback cannot tear down the job we are about to start.
       if assistant == nil {
@@ -484,7 +570,7 @@ final class DirectDictation {
       token = nextToken
       job = Job(
         token: token, jobId: jobId, config: config, engine: engine, tone: tone, styleRule: styleRule,
-        documentID: documentID, contextBefore: readContextBefore?(), writer: writer,
+        documentID: documentID, contextBefore: readContextBefore?(), writer: writer, tiny: tiny,
         startedAtMs: deps.store.now(), assistant: assistant
       )
     } catch {
@@ -586,6 +672,7 @@ final class DirectDictation {
     }
     if let current {
       current.writer?.close()
+      current.tiny?.cancel()
       deps.store.cancel(jobId: current.jobId)
     }
     state = .idle
@@ -597,13 +684,14 @@ final class DirectDictation {
   /// as a dictation to type.
   func keyboardWillDisappear() {
     keyboardVisible = false
+    if job?.tiny != nil { job?.fieldMoved = true }
     if job == nil { deps.capture.cancelPrewarm() }
     switch state {
     case .starting:
       cancelInternal(resetCapture: job.flatMap(stuckStartingMs) != nil)
     case .recording:
       if job?.assistant != nil {
-        let isDead = (job?.writer?.durationMs ?? 0) == 0 || !(job?.hasLiveSignal ?? false)
+        let isDead = (job?.capturedMs ?? 0) == 0 || !(job?.hasLiveSignal ?? false)
         cancelInternal(resetCapture: isDead)
       } else {
         finishRecording(upload: false)
@@ -655,6 +743,10 @@ final class DirectDictation {
   /// The text before the cursor changed, or the cursor moved.
   func fieldChanged() {
     guard keyboardVisible else { return }
+    if job?.tiny != nil {
+      job?.fieldMoved = true
+      return
+    }
     switch state {
     case .starting, .recording:
       // Keys still work during a take: the newest text is the place it was spoken.
@@ -728,14 +820,14 @@ final class DirectDictation {
     if let result = undeliveredText {
       if deps.store.now() - result.place.atMs >= DirectDictationStore.resumeWindowMs {
         undeliveredText = nil
-      } else if isPlace(result.place, documentID: documentID), deliverableUserId() == result.place.userId {
+      } else if !result.manualOnly, isPlace(result.place, documentID: documentID), deliverableUserId() == result.place.userId {
         undeliveredText = nil
         onText?(result.text)
       }
     }
     switch state {
     case .transcribing:
-      if let current = job, current.documentID != documentID,
+      if let current = job, current.tiny == nil, current.documentID != documentID,
         isRenamedField(contextBefore: current.contextBefore, endedAtMs: nil) {
         job?.documentID = documentID
       }
@@ -851,7 +943,12 @@ final class DirectDictation {
 
   private func captured(_ data: Data, rms: Float) {
     guard state == .recording, job != nil else { return }
-    try? job?.writer?.append(data)
+    if let session = job?.tiny {
+      job?.pcmBytes += data.count
+      session.push(data)
+    } else {
+      try? job?.writer?.append(data)
+    }
     job?.meter.add(data)
     if rms > 0 { job?.hasLiveSignal = true }
     onLevel?(directMeterLevel(rms: rms * DirectGain.displayBoost))
@@ -884,7 +981,7 @@ final class DirectDictation {
       captureUnavailable()
     case .recording:
       resumeOtherAudioSoon()
-      let capturedMs = job?.writer?.durationMs ?? 0
+      let capturedMs = job?.capturedMs ?? 0
       onCaptureLog?("ended state=\(state) ms=\(capturedMs) reason=\(reason)")
       let gain = DirectGain.factor(peakSample: job?.meter.representativePeakSample() ?? 0)
       let hasSpeech = capturedMs > 0 && (job?.hasLiveSignal ?? false) && !(job?.meter.result(gain: gain).noSpeechLikely ?? true)
@@ -1000,6 +1097,7 @@ final class DirectDictation {
     job = nil
     if resetCapture { deps.capture.reset() } else { deps.capture.stop() }
     current.writer?.close()
+    current.tiny?.cancel()
     deps.store.cancel(jobId: current.jobId)
   }
 
@@ -1015,7 +1113,7 @@ final class DirectDictation {
   /// transcriber instead.
   private func finishRecording(upload shouldUpload: Bool) {
     guard state == .recording, var current = job else { return }
-    let capturedMs = current.writer?.durationMs ?? 0
+    let capturedMs = current.capturedMs
     // Exclusively zero-RMS buffers mean the capture pipeline produced digital silence (never real
     // mic ADC noise): reset capture and fall back instead of looping on "No speech". Zero frames
     // can also be a confirm that beat the first chunk, so that resets but keeps the path on.
@@ -1043,9 +1141,44 @@ final class DirectDictation {
     let gain = DirectGain.factor(peakSample: current.meter.representativePeakSample())
     let activity = current.meter.result(gain: gain)
     if activity.noSpeechLikely {
+      current.tiny?.cancel()
       store.cancel(jobId: jobId)
       job = nil
       state = shouldUpload ? .failed(.noSpeech) : .idle
+      return
+    }
+
+    if let session = current.tiny {
+      job = current
+      state = .transcribing
+      let token = current.token
+      guard job?.token == token else { return }
+      session.finish { [weak self] result in
+        guard let self, self.job?.token == token else { return }
+        guard case let .success(value) = result else {
+          self.failJob(.tryAgain, turnOff: false)
+          return
+        }
+        let text = value.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+          session.discardRetryBuffer()
+          self.failJob(.noSpeech, turnOff: false)
+          return
+        }
+        if value.uncertain && value.canRetry {
+          self.retainedTinySession = session
+          self.retainedTinyResult = value
+          self.onTinyUncertain?(value)
+          // Hold uncertain auto-detected output for explicit insert or 1-tap language override retry.
+          self.job?.fieldMoved = true
+        } else {
+          session.discardRetryBuffer()
+          self.retainedTinySession = nil
+          self.retainedTinyResult = nil
+        }
+        self.finish(text: text, original: text, cleanupApplied: false, translatedTo: nil,
+                    translationFailed: false)
+      }
       return
     }
 
@@ -1415,22 +1548,26 @@ final class DirectDictation {
     text: String, original: String, cleanupApplied: Bool?, translatedTo: String?, translationFailed: Bool
   ) {
     guard let current = job else { return }
-    try? deps.store.complete(
+    if current.tiny == nil {
+      try? deps.store.complete(
       jobId: current.jobId, text: text, originalText: original, cleanupApplied: cleanupApplied,
       translatedTo: translatedTo, translationFailed: translationFailed, durationMs: current.durationMs
     )
+    }
     let place = Place(
       userId: current.config.userId, documentID: current.documentID, contextBefore: current.contextBefore,
       atMs: deps.store.now()
     )
-    let deliverNow = keyboardVisible
-      && readDocumentID?().map { isPlace(place, documentID: $0) } == true
+    let sameField = current.tiny == nil
+      ? readDocumentID?().map { isPlace(place, documentID: $0) } == true
+      : !current.fieldMoved && !deps.isSecureField() && readDocumentID?() == place.documentID && readContextBefore?() == place.contextBefore
+    let deliverNow = keyboardVisible && sameField
       && deliverableUserId() == place.userId
     job = nil
     if !deliverNow {
       // Set before returning to .idle so onStateChange(.idle) sees `hasHeldDictation` immediately
       // and doesn't flash "Tap to speak" or re-warm a model while hidden.
-      undeliveredText = ResultForInsertion(text: text, place: place)
+      undeliveredText = ResultForInsertion(text: text, place: place, manualOnly: current.tiny != nil)
     }
     state = .idle
     if deliverNow {
@@ -1454,6 +1591,7 @@ final class DirectDictation {
   /// A failed dictation is kept for a retry in History; a failed instruction is not a dictation,
   /// so nothing of it stays.
   private func abandon(_ current: Job) {
+    if let session = current.tiny { session.cancel(); return }
     if current.assistant != nil {
       deps.store.cancel(jobId: current.jobId)
     } else {
@@ -1851,6 +1989,7 @@ final class DirectDictation {
   }
 
   private func currentConfig(forCapture: Bool = true) -> DirectDictationConfig? {
+    if let language = deps.tinyLanguage() { return .tinyASR(language) }
     guard !isPathRefused(forCapture: forCapture) else { return nil }
     return DirectDictationConfig.decode(deps.readConfigJSON())
   }
@@ -1871,6 +2010,10 @@ final class DirectDictation {
       }
     }
     switch config.engine {
+    case let .tinyASR(language):
+      if job == nil { releaseUnneededLocalModel() }
+      guard !deps.isSecureField(), deps.startTiny != nil else { return nil }
+      return (config, .tinyASR(language: language))
     case .cloud:
       releaseUnneededLocalModel()
       guard let cookie = deps.readCookie(config.userId), !cookie.isEmpty else { return nil }
@@ -1915,7 +2058,7 @@ final class DirectDictation {
       return config.userId
     case .openAI:
       return sending && deps.readOpenAIKey(config.userId) == nil ? nil : config.userId
-    case .local:
+    case .local, .tinyASR:
       // Sending is an upload, which a Local snapshot never makes.
       return sending ? nil : config.userId
     }
@@ -1935,6 +2078,7 @@ final class DirectDictation {
     styleRule: DirectStyleRule?
   )? {
     guard let (config, eligible) = eligibleContext() else { return nil }
+    if case .tinyASR = eligible { return (config, eligible, nil, nil) }
     let styleRule = deps.readStyleRule()
     let isLocal: Bool
     if case .local = eligible { isLocal = true } else { isLocal = false }

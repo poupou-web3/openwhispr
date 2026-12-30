@@ -187,24 +187,13 @@ it('sends a tracking refusal to Settings and Usage Analytics off to Privacy & Da
   expect(mockRouterPush).toHaveBeenCalledWith('/(account)/privacy');
 });
 
-it('asks iOS for tracking before checking, but not with Usage Analytics off', async () => {
+it('never asks iOS for tracking even when Usage Analytics is set true in config', async () => {
   const check = jest.fn().mockResolvedValue('shown');
   const screen = render(<AccountCreatorLink onCheckOffer={check} onViewPlans={jest.fn()} />);
   fireEvent.press(screen.getByText('Have a creator code?'));
   fireEvent(screen.getByTestId('creator-input'), 'paste', link);
   await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
-  expect(requestTrackingForCreatorCode).toHaveBeenCalledTimes(1);
-  expect(jest.mocked(requestTrackingForCreatorCode).mock.invocationCallOrder[0]).toBeLessThan(
-    check.mock.invocationCallOrder[0],
-  );
-  jest.mocked(useConfigStore.getState).mockReturnValue({
-    config: { usageAnalyticsEnabled: false },
-  } as ReturnType<typeof useConfigStore.getState>);
-  fireEvent.press(screen.getByText('Have a creator code?'));
-  fireEvent.press(screen.getByText('Have a creator code?'));
-  fireEvent(screen.getByTestId('creator-input'), 'submit', link);
-  await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
-  expect(requestTrackingForCreatorCode).toHaveBeenCalledTimes(1);
+  expect(requestTrackingForCreatorCode).not.toHaveBeenCalled();
 });
 
 it('does not submit an empty paste or a paste that completes after leaving Account', async () => {

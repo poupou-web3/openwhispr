@@ -736,7 +736,11 @@ class UpdateManager {
   }
 
   checkForUpdatesOnStartup() {
-    if (process.env.NODE_ENV !== "development" && isUpdaterSupported) {
+    if (
+      process.env.NODE_ENV !== "development" &&
+      isUpdaterSupported &&
+      this.autoUpdatesEnabled === true
+    ) {
       this.startupCheckTimeout = setTimeout(() => {
         this.startupCheckTimeout = null;
         this._autoCheckForUpdates("Startup");

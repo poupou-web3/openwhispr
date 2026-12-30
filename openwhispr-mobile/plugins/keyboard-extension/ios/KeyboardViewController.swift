@@ -1214,7 +1214,11 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   private var letterRows: [[Character]] {
     typingSettings.swissFrenchKeys
       ? KeyRows.swissFrenchLetters(layout: typingSettings.layout)
-      : KeyRows.letters(language: typingSettings.language, layout: typingSettings.layout)
+      : KeyRows.letters(
+        language: typingSettings.language,
+        layout: typingSettings.layout,
+        singleQwerty: typingSettings.singleQwertyLayout
+      )
   }
   /// Keys in the widest letter row: ten (Spanish's ñ and AZERTY's m make the home row ten
   /// too), or eleven with the German umlaut keys.
@@ -3068,6 +3072,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     setupAgentLink()
     refreshAgentButton()
     setupDictationLink()
+    setupTinyInlineBar()
 
     rootStack.addArrangedSubview(topBar)
     setupSuggestionBar()
@@ -3278,6 +3283,12 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     )
     guard let engine = typingEngine else { return nil }
     engine.lexicon.writesDoubleS = typingSettings.language.writesDoubleS(in: typingRegion)
+    if let defaults = KeyboardHandoffProvider.shared.sharedDefaults(),
+      defaults.bool(forKey: "tinyASRUsePersonalVocab"),
+      let vocab = defaults.stringArray(forKey: "tinyASRPersonalVocabulary")
+    {
+      engine.setPersonalVocabulary(vocab)
+    }
     attachTypingSession(engine.session)
     suggestionBar.quotes = typingSettings.language.quotes
     let language = typingSettings.language
@@ -4636,7 +4647,8 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     KeyRows.accents(
       for: letter,
       hasDedicatedUmlauts: letterRows[0].contains("ü"),
-      language: typingSettings.swissFrenchKeys ? nil : typingSettings.language
+      language: typingSettings.swissFrenchKeys ? nil : typingSettings.language,
+      hasDedicatedEnye: letterRows[1].contains("ñ")
     )
   }
 
@@ -6500,6 +6512,118 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     refreshMicKey()
   }
 
+  private let tinyInlineBar = UIStackView()
+  private let tinyInlineCancel = UIButton(type: .system)
+  private let tinyInlineWaveform = UIStackView()
+  private var tinyInlineBars: [UIView] = []
+  private let tinyInlineLangButton = UIButton(type: .system)
+  private let tinyInlineStop = UIButton(type: .system)
+  private var tinyInlineActive = false
+
+  private func setupTinyInlineBar() {
+    tinyInlineBar.axis = .horizontal
+    tinyInlineBar.alignment = .center
+    tinyInlineBar.spacing = 8
+    tinyInlineBar.translatesAutoresizingMaskIntoConstraints = false
+    tinyInlineBar.isHidden = true
+    tinyInlineBar.backgroundColor = Palette.keyBackground.withAlphaComponent(0.96)
+    tinyInlineBar.layer.cornerRadius = 10
+    tinyInlineBar.layoutMargins = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+    tinyInlineBar.isLayoutMarginsRelativeArrangement = true
+
+    tinyInlineCancel.setTitle("Cancel", for: .normal)
+    tinyInlineCancel.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+    tinyInlineCancel.setTitleColor(Palette.keyText, for: .normal)
+    tinyInlineCancel.addTarget(self, action: #selector(handleCancelRecordingTapped), for: .touchUpInside)
+
+    tinyInlineWaveform.axis = .horizontal
+    tinyInlineWaveform.alignment = .center
+    tinyInlineWaveform.spacing = 3
+    for _ in 0..<12 {
+      let bar = UIView()
+      bar.translatesAutoresizingMaskIntoConstraints = false
+      bar.backgroundColor = Palette.accent
+      bar.layer.cornerRadius = 1.5
+      bar.widthAnchor.constraint(equalToConstant: 3).isActive = true
+      bar.heightAnchor.constraint(equalToConstant: 20).isActive = true
+      bar.transform = CGAffineTransform(scaleX: 1, y: 0.15)
+      tinyInlineBars.append(bar)
+      tinyInlineWaveform.addArrangedSubview(bar)
+    }
+
+    tinyInlineLangButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+    tinyInlineLangButton.setTitleColor(Palette.accent, for: .normal)
+    tinyInlineLangButton.addTarget(self, action: #selector(handleTinyInlineLanguageCycle), for: .touchUpInside)
+
+    tinyInlineStop.setTitle("Stop", for: .normal)
+    tinyInlineStop.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+    tinyInlineStop.setTitleColor(Palette.accent, for: .normal)
+    tinyInlineStop.addTarget(self, action: #selector(handleStopRecordingTapped), for: .touchUpInside)
+
+    tinyInlineBar.addArrangedSubview(tinyInlineCancel)
+    let spacerL = UIView()
+    let spacerR = UIView()
+    spacerL.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    spacerR.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    tinyInlineBar.addArrangedSubview(spacerL)
+    tinyInlineBar.addArrangedSubview(tinyInlineWaveform)
+    tinyInlineBar.addArrangedSubview(spacerR)
+    tinyInlineBar.addArrangedSubview(tinyInlineLangButton)
+    tinyInlineBar.addArrangedSubview(tinyInlineStop)
+    spacerL.widthAnchor.constraint(equalTo: spacerR.widthAnchor).isActive = true
+
+    topBar.addSubview(tinyInlineBar)
+    NSLayoutConstraint.activate([
+      tinyInlineBar.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 8),
+      tinyInlineBar.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -8),
+      tinyInlineBar.topAnchor.constraint(equalTo: topBar.topAnchor, constant: 2),
+      tinyInlineBar.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -2),
+    ])
+  }
+
+  private func setTinyInlineRecordingVisible(_ visible: Bool) {
+    tinyInlineActive = visible
+    tinyInlineBar.isHidden = !visible
+    if visible {
+      let current = (tinyKeyboardLanguage ?? "fr").uppercased()
+      tinyInlineLangButton.setTitle(current, for: .normal)
+      topBar.bringSubviewToFront(tinyInlineBar)
+      suggestionBar.isHidden = true
+    } else {
+      updateSuggestionBarVisibility()
+      for bar in tinyInlineBars {
+        bar.transform = CGAffineTransform(scaleX: 1, y: 0.15)
+      }
+    }
+    optionsButton.isHidden = visible
+    agentButton.isHidden = visible
+    recordButton.isHidden = visible
+    recordButtonBackground.isHidden = visible
+  }
+
+  @objc private func handleTinyInlineLanguageCycle() {
+    guard let defaults = KeyboardHandoffProvider.shared.sharedDefaults(),
+      let container = KeyboardHandoffProvider.shared.containerURL()
+    else { return }
+    #if canImport(CTinyASR)
+    let store = TinyASRModels(root: container.appendingPathComponent("Library/Application Support/TinyASR"))
+    let detailed = store.detailedStatus()
+    var choices = detailed.installedLanguages
+    if detailed.autoReady { choices.append("auto") }
+    guard !choices.isEmpty else { return }
+    let current = defaults.string(forKey: "tinyASRKeyboardLanguage") ?? choices[0]
+    let nextIdx = ((choices.firstIndex(of: current) ?? -1) + 1) % choices.count
+    let next = choices[nextIdx]
+    defaults.set(next, forKey: "tinyASRKeyboardLanguage")
+    tinyInlineLangButton.setTitle(next.uppercased(), for: .normal)
+    #endif
+  }
+
+  private var tinyKeyboardLanguage: String? {
+    guard hasFullAccess else { return nil }
+    return KeyboardHandoffProvider.shared.sharedDefaults()?.string(forKey: "tinyASRKeyboardLanguage")
+  }
+
   private func refreshRecordButton() {
     issueResetTimer?.invalidate()
     issueResetTimer = nil
@@ -6600,7 +6724,8 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     // means a tap records in place instead of bouncing to the handoff screen.
     let containingAppForeground = KeyboardHandoffProvider.shared.isContainingAppForeground()
     let selfHosted = hostIsOwnApp || containingAppForeground
-    let recordsInPlace = backgroundReady || selfHosted
+    let tinyLanguage = tinyKeyboardLanguage
+    let recordsInPlace = tinyLanguage == nil && (backgroundReady || selfHosted)
     // With the app gone, the keyboard can still record and transcribe itself.
     // An alive app keeps its own path, which runs the full pipeline.
     let recordsDirect = !recordsInPlace && (directDictation?.canRecordHere ?? false)
@@ -6614,7 +6739,19 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     let route = MeetingCaptureLease.micTapRoute(
       meetingRecording: meetingRecording, recordsInPlace: recordsInPlace, recordsDirect: recordsDirect
     )
-    dictationLinkHosting?.view.isUserInteractionEnabled = route == .handoff
+    // A missing model, tight memory budget, secure field, or blocked route must never become an app upload.
+    let isSecure = textDocumentProxy.isSecureTextEntry == true
+    dictationLinkHosting?.view.isUserInteractionEnabled = route == .handoff && tinyLanguage == nil
+    if tinyLanguage != nil && (route == .handoff || isSecure) {
+      loadedDirectDictation?.cancelPreparedCapture()
+      recordButton.addTarget(self, action: #selector(handleDirectRecordTapped), for: .touchUpInside)
+      applyRecordButtonStyle(
+        title: isSecure ? "Secure field" : "TinyASR unavailable",
+        systemImage: "mic.slash",
+        solidBackground: Palette.issue
+      )
+      return
+    }
     if route != .direct {
       loadedDirectDictation?.cancelPreparedCapture()
     }
@@ -6636,7 +6773,8 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     // model can't load locally, music is playing, a model or route only the app runs), the tap
     // opens OpenWhispr through the link over the pill and the app takes the dictation.
     applyRecordButtonStyle(
-      title: "Tap to speak", image: CachedImages.brandLogoMark, opensApp: route == .handoff
+      title: tinyLanguage.map { "TinyASR · " + $0.uppercased() } ?? "Tap to speak",
+      image: CachedImages.brandLogoMark, opensApp: route == .handoff
     )
     resetVoiceMeterBars()
     refreshAgentButton()
@@ -6687,6 +6825,7 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   }
 
   private func canRecordInPlace(logStale: Bool = true) -> Bool {
+    if tinyKeyboardLanguage != nil { return false }
     let provider = KeyboardHandoffProvider.shared
     return provider.isBackgroundSessionReady(logStale: logStale)
       || hostIsOwnApp
@@ -7345,6 +7484,16 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     }
 
     let canvasLevels = meterLevelsForBars(from: voiceMeterHistory, barCount: recordingWaveformBars.count)
+    if tinyInlineActive {
+      let inlineLevels = meterLevelsForBars(from: voiceMeterHistory, barCount: tinyInlineBars.count)
+      for (index, bar) in tinyInlineBars.enumerated() {
+        let value = min(max(inlineLevels[index], 0), 1)
+        let scale = CGFloat(0.15 + value * 0.85)
+        UIView.animate(withDuration: 0.08, delay: 0, options: .curveLinear) {
+          bar.transform = CGAffineTransform(scaleX: 1, y: scale)
+        }
+      }
+    }
     for (index, bar) in recordingWaveformBars.enumerated() {
       let value = min(max(canvasLevels[index], 0), 1)
       let scale = CGFloat(0.08 + value * 0.92)
@@ -7504,6 +7653,9 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
       guard let self, self.isKeyboardOnScreen else { return nil }
       return self.textDocumentProxy.documentContextBeforeInput
     }
+    direct.isSecureFieldProvider = { [weak self] in
+      self?.textDocumentProxy.isSecureTextEntry == true
+    }
     direct.onHeldChange = { [weak self] in self?.directHeldChanged() }
     direct.attach(to: view)
     direct.onLocalModelLog = { [weak self] line in self?.logRecordMarker("direct.local", extra: line) }
@@ -7560,11 +7712,9 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
     refreshAgentButton()
     switch state {
     case .starting:
-      // Built-in/wired mics spin up within ~150-250 ms, so enter the recording canvas immediately,
-      // captioned "Starting…" until the mic is live, with no "Starting" pill flash; Bluetooth
-      // routes take ~1.5-2 s to bring up HFP and keep the indicator so users don't speak before
-      // the headset link is live.
-      if loadedDirectDictation?.isStartingOverBluetooth == true {
+      if tinyKeyboardLanguage != nil {
+        setTinyInlineRecordingVisible(true)
+      } else if loadedDirectDictation?.isStartingOverBluetooth == true {
         clearRecordButtonTargets()
         showTransientRecordState(
           title: "Starting", systemImage: "ellipsis",
@@ -7574,12 +7724,15 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         enterRecordingMode()
       }
     case .recording:
-      if recordingCanvas.isUserInteractionEnabled {
+      if tinyKeyboardLanguage != nil {
+        setTinyInlineRecordingVisible(true)
+      } else if recordingCanvas.isUserInteractionEnabled {
         refreshRecordingCaption()
       } else {
         enterRecordingMode()
       }
     case .transcribing:
+      setTinyInlineRecordingVisible(false)
       hideRecordingCanvas()
       resetVoiceMeterBars()
       // The instruction is on its way to the assistant: one "Writing" from stop to the card.
@@ -7589,21 +7742,24 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
         showLongRunningRecordState(title: "Transcribing")
       }
     case .writing:
+      setTinyInlineRecordingVisible(false)
       hideRecordingCanvas()
       resetVoiceMeterBars()
       showAgentWritingState()
     case .failed(let failure):
+      setTinyInlineRecordingVisible(false)
       hideRecordingCanvas()
       resetVoiceMeterBars()
       setProcessingCancelVisible(false)
       if isDirectAssistantTurn {
         endDirectAssistantTurn(failure: failure)
       } else {
-        let canOpenApp = (failure == .captureUnavailable || failure == .signInAgain)
+        let canOpenApp = tinyKeyboardLanguage == nil && (failure == .captureUnavailable || failure == .signInAgain)
           && !KeyboardHandoffProvider.shared.isMeetingRecording()
         showIssueState(title: Self.directFailureTitle(failure), opensApp: canOpenApp)
       }
     case .idle:
+      setTinyInlineRecordingVisible(false)
       resetVoiceMeterBars()
       setProcessingCancelVisible(false)
       // The assistant's card just went up (its result arrives before the state): it owns the
@@ -7798,6 +7954,10 @@ final class KeyboardViewController: UIInputViewController, UIGestureRecognizerDe
   }
 
   private func handleDarwinRecordTap(playsFeedback: Bool) {
+    if tinyKeyboardLanguage != nil {
+      handleDirectRecordTap(playsFeedback: playsFeedback)
+      return
+    }
     guard !isDarwinStartPending, !isRemoteRecordingActive, !isDirectTakeActive, !isAgentGenerating else { return }
     // A meeting may have started since the pill was drawn: no start notification, no pending start.
     if micBlockedByMeeting(playsFeedback: playsFeedback) {

@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const load = () => import("../../src/helpers/pcmTap.js");
+const load = () => import("../../src/helpers/pcmTap.js").then((m) => (m.PcmTap ? m : m.default));
 
 // Fakes for the WebAudio surface the tap touches. `onStop` decides what the
 // worklet posts back when asked to flush; the real one posts its partial

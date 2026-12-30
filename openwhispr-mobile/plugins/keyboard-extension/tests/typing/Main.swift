@@ -95,6 +95,8 @@ enum TypingMain {
       SwipeRealBench.run(environment(layoutAt: nil), verbose: verbose)
     case "targets":
       TargetsBench.run(environment(layoutAt: 1), verbose: verbose)
+    case "nextword":
+      NextWordBench.run(plugin: plugin)
     default:
       print("Unknown command \(arguments[1])")
       exit(2)

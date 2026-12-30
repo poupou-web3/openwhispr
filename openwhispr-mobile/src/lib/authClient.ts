@@ -1,5 +1,4 @@
 import { createAuthClient } from 'better-auth/client';
-import { anonymousClient } from 'better-auth/client/plugins';
 import { expoClient, storageAdapter } from '@better-auth/expo/client';
 import * as Application from 'expo-application';
 import Constants from 'expo-constants';
@@ -47,7 +46,6 @@ const client = createAuthClient({
   // through the browser OAuth flow, which carries them in its server-held state.
   fetchOptions: { headers: { 'x-openwhispr-source': 'mobile', 'x-openwhispr-os': Platform.OS } },
   plugins: [
-    anonymousClient(),
     expoClient({
       scheme: resolveAuthScheme(),
       storagePrefix: 'openwhispr',
@@ -209,25 +207,13 @@ export async function signUpWithEmail(
 }
 
 /**
- * Opens a server session for a user who has not signed up yet, so onboarding
- * can exercise the real product — cloud transcription, usage limits, the
- * paywall — without an account. The session survives signup: linking migrates
- * the anonymous user's billing identity onto the new account.
+ * Disabled in this offline-first fork: never creates anonymous server accounts.
  */
 export async function signInAnonymously(): Promise<AnonymousAuthResult> {
-  const { data, error } = await client.signIn.anonymous();
-  if (error) {
-    return {
-      user: null,
-      sessionCookie: null,
-      error: error.message ?? 'Anonymous sign in failed',
-      status: error.status || null,
-    };
-  }
   return {
-    user: mapUser(data?.user),
-    sessionCookie: await currentCookie(),
-    error: null,
+    user: null,
+    sessionCookie: null,
+    error: 'Anonymous server accounts are disabled in this offline build.',
     status: null,
   };
 }

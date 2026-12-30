@@ -9,7 +9,6 @@ import {
   signInWithGoogle as signInWithGoogleApi,
   signInWithApple as signInWithAppleApi,
   signInWithMicrosoft as signInWithMicrosoftApi,
-  signInAnonymously,
   deleteAccount as deleteAccountApi,
   getSession,
   initAuthenticatedUser,
@@ -26,9 +25,6 @@ import { consumePendingSharedImportId } from '@/lib/sharedCallImportLink';
 
 const GUEST_SESSION_KEY = 'openwhispr_guest_session';
 
-// Explicit auth choices wait for the startup request to finish writing its cookie,
-// including failures, so its late result cannot overwrite the chosen session.
-let anonymousSignInInFlight: Promise<void> | null = null;
 let refreshSessionInFlight: Promise<void> | null = null;
 
 function isSameAuthUser(a: AuthUser, b: AuthUser): boolean {
@@ -81,27 +77,30 @@ export const useAuthStore = create<AuthStore>((set) => ({
 
   initialize: async () => {
     set({ isLoading: true });
-    await anonymousSignInInFlight?.catch(() => undefined);
     try {
-      const user = await getSession();
-      if (user) {
-        await claimNoteShares(user);
-        const sessionCookie = await getStoredSession();
-        set({ user, sessionCookie, isGuest: false, isInitialized: true, isLoading: false });
-      } else {
-        const isGuest = (await SecureStore.getItemAsync(GUEST_SESSION_KEY)) === 'true';
-        useUsageStore.getState().reset();
-        set({ user: null, sessionCookie: null, isGuest, isInitialized: true, isLoading: false });
+      const cachedCookie = await getStoredSession();
+      if (cachedCookie) {
+        const user = await getSession();
+        if (user) {
+          await claimNoteShares(user);
+          const sessionCookie = await getStoredSession();
+          set({ user, sessionCookie, isGuest: false, isInitialized: true, isLoading: false });
+          return;
+        }
       }
+      // Fresh / offline installs default directly to local guest mode with zero network requests.
+      useUsageStore.getState().reset();
+      set({ user: null, sessionCookie: null, isGuest: true, isInitialized: true, isLoading: false });
     } catch {
-      set({ isInitialized: true, isLoading: false });
+      useUsageStore.getState().reset();
+      set({ user: null, sessionCookie: null, isGuest: true, isInitialized: true, isLoading: false });
     }
   },
 
   refreshSession: async () => {
     if (refreshSessionInFlight) return refreshSessionInFlight;
     const state = useAuthStore.getState();
-    if (!state.user || state.isLoading || anonymousSignInInFlight) return;
+    if (!state.user || state.isLoading) return;
     const initialUserId = state.user.id;
     const initialSessionCookie = state.sessionCookie;
 
@@ -143,7 +142,6 @@ export const useAuthStore = create<AuthStore>((set) => ({
 
   signIn: async (email, password) => {
     set({ isLoading: true, error: null });
-    await anonymousSignInInFlight?.catch(() => undefined);
     const result = await signInWithEmail(email, password);
     if (result.error || !result.user) {
       set({ isLoading: false, error: result.error || 'Sign in failed' });
@@ -154,7 +152,6 @@ export const useAuthStore = create<AuthStore>((set) => ({
 
   signUp: async (email, password, name) => {
     set({ isLoading: true, error: null });
-    await anonymousSignInInFlight?.catch(() => undefined);
     const result = await signUpWithEmail(email, password, name);
     if (result.error || !result.user) {
       set({ isLoading: false, error: result.error || 'Sign up failed' });
@@ -165,26 +162,22 @@ export const useAuthStore = create<AuthStore>((set) => ({
 
   signInWithGoogle: async () => {
     set({ isLoading: true, loadingProvider: 'google', error: null });
-    await anonymousSignInInFlight?.catch(() => undefined);
     await applyOAuthResult(set, await signInWithGoogleApi());
   },
 
   signInWithApple: async () => {
     set({ isLoading: true, loadingProvider: 'apple', error: null });
-    await anonymousSignInInFlight?.catch(() => undefined);
     await applyOAuthResult(set, await signInWithAppleApi());
   },
 
   signInWithMicrosoft: async () => {
     set({ isLoading: true, loadingProvider: 'microsoft', error: null });
-    await anonymousSignInInFlight?.catch(() => undefined);
     await applyOAuthResult(set, await signInWithMicrosoftApi());
   },
 
   continueAsGuest: async () => {
     set({ isLoading: true });
     try {
-      await anonymousSignInInFlight?.catch(() => undefined);
       await clearSession();
       await SecureStore.setItemAsync(GUEST_SESSION_KEY, 'true');
       useUsageStore.getState().reset();
@@ -194,49 +187,17 @@ export const useAuthStore = create<AuthStore>((set) => ({
     }
   },
 
-  // Skips anyone who already chose "continue without an account" on a previous
-  // build. Silently creating a server-side record for someone who declined one
-  // is a consent question, not a plumbing detail — they keep the on-device
-  // experience they opted into.
+  // Offline-first fork: never creates server-side anonymous accounts.
   ensureAnonymousSession: async () => {
     const { user, isGuest, isInitialized, isLoading } = useAuthStore.getState();
     if (!isInitialized || user || isGuest || isLoading) return;
-    // The store check above can't dedupe concurrent callers, since `user` is
-    // only set after the round trip — and each extra call would leave behind a
-    // real, orphaned user row on the server.
-    if (anonymousSignInInFlight) return anonymousSignInInFlight;
-
-    anonymousSignInInFlight = (async () => {
-      const result = await signInAnonymously();
-      if (!result.user) {
-        // This session is load-bearing for cloud transcription, usage limits
-        // and the paywall for the whole first run, so a refusal the server
-        // sent (route missing after a bad deploy, plugin off, rate limited)
-        // must be loud. No response, or a 5xx, is the offline-at-first-launch
-        // case the foreground retry exists for; it must not read as an outage.
-        const refused = result.status !== null && result.status < 500;
-        Sentry.captureMessage('Anonymous session could not be created', {
-          level: refused ? 'error' : 'warning',
-          tags: { feature: 'onboarding-auth' },
-          extra: { reason: result.error ?? 'no user returned' },
-        });
-        return;
-      }
-
-      // Deliberately skips initAuthenticatedUser: the server bootstraps this
-      // user on its first authenticated request, and there is no real address
-      // to send a welcome or verification email to yet.
-      set({ user: result.user, sessionCookie: result.sessionCookie, isGuest: false });
-    })().finally(() => {
-      anonymousSignInInFlight = null;
-    });
-
-    return anonymousSignInInFlight;
+    await SecureStore.setItemAsync(GUEST_SESSION_KEY, 'true');
+    useUsageStore.getState().reset();
+    set({ user: null, sessionCookie: null, isGuest: true, error: null });
   },
 
   signOut: async () => {
     set({ isLoading: true });
-    await anonymousSignInInFlight?.catch(() => undefined);
     // Chats go the way of the notes they quote: a guest or anonymous session keeps its notes for a
     // later sign-up to claim (see initSyncTriggers), so it keeps its chats too.
     const { user } = useAuthStore.getState();
@@ -253,7 +214,6 @@ export const useAuthStore = create<AuthStore>((set) => ({
 
   deleteAccount: async () => {
     set({ isLoading: true, error: null });
-    await anonymousSignInInFlight?.catch(() => undefined);
     try {
       await settleMeetingBeforeCredentialsGo();
       const deletedUserId = useAuthStore.getState().user?.id;

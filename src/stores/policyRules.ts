@@ -334,6 +334,7 @@ const warnedUnknownLocalModelIds = new Set<string>();
 // known, since a file on disk and the work already running on it keep going
 // (getRunnableSpeechModel).
 export function isKnownLocalModelId(scope: PolicyScope, modelId: string): boolean {
+  if (scope === "transcription" && modelId === "tinyasr") return true;
   const sections =
     scope === "transcription"
       ? (["whisperModels", "parakeetModels"] as const)

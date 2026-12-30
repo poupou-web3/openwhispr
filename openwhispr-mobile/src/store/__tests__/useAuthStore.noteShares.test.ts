@@ -41,7 +41,13 @@ jest.mock('expo-secure-store', () => ({
 
 import * as SecureStore from 'expo-secure-store';
 import { useAuthStore } from '@/store/useAuthStore';
-import { deleteAccount, getSession, signInWithEmail, signUpWithEmail } from '@/lib/authClient';
+import {
+  deleteAccount,
+  getSession,
+  getStoredSession,
+  signInWithEmail,
+  signUpWithEmail,
+} from '@/lib/authClient';
 import { readNoteShareToken, saveNoteShareToken } from '@/lib/notes/noteShareTokens';
 import type { AuthUser } from '@/lib/authClient';
 
@@ -123,6 +129,7 @@ it('clears the previous account links when an anonymous session signs up as anot
 
 it('clears the previous account links when a different session is restored at launch', async (): Promise<void> => {
   await shareAs(accountA);
+  jest.mocked(getStoredSession).mockResolvedValueOnce('session=account-b');
   jest.mocked(getSession).mockResolvedValueOnce(accountB);
   await useAuthStore.getState().initialize();
   expect(await readNoteShareToken(accountA.id, 'note')).toBeNull();
@@ -131,6 +138,7 @@ it('clears the previous account links when a different session is restored at la
 it('keeps stored links when an anonymous session is restored at launch', async (): Promise<void> => {
   await shareAs(accountA);
   await useAuthStore.getState().signOut();
+  jest.mocked(getStoredSession).mockResolvedValueOnce('session=anon');
   jest.mocked(getSession).mockResolvedValueOnce(anonymousUser);
   await useAuthStore.getState().initialize();
   expect(await readNoteShareToken(accountA.id, 'note')).toBe(token);

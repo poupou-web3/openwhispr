@@ -765,6 +765,15 @@ const fullElectronApi = {
   onParakeetDownloadProgress: registerListener("parakeet-download-progress"),
   checkParakeetModelStatus: (modelName) =>
     ipcRenderer.invoke("check-parakeet-model-status", modelName),
+  tinyASRManage: (action, language) => ipcRenderer.invoke("tinyasr-manage", action, language),
+  tinyASRStart: (id, language, options) =>
+    ipcRenderer.invoke("tinyasr-start", id, language, options),
+  tinyASRChunk: (id, bytes) => ipcRenderer.send("tinyasr-chunk", id, bytes),
+  tinyASREnd: (id, commit) => ipcRenderer.invoke("tinyasr-end", id, commit),
+  tinyASRRetry: (id, language, options) =>
+    ipcRenderer.invoke("tinyasr-retry", id, language, options),
+  tinyASRDiscard: (id) => ipcRenderer.invoke("tinyasr-discard", id),
+  providerHttpFetch: (request) => ipcRenderer.invoke("provider-http-fetch", request),
   listParakeetModels: () => ipcRenderer.invoke("list-parakeet-models"),
   deleteParakeetModel: (modelName) => ipcRenderer.invoke("delete-parakeet-model", modelName),
   deleteAllParakeetModels: () => ipcRenderer.invoke("delete-all-parakeet-models"),

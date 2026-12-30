@@ -1,4 +1,4 @@
-import * as Sentry from '@sentry/react-native';
+import { Sentry } from '@/lib/sentry';
 import { notesRepository, type Note, type RemoteNote } from '@/data';
 import { deleteNote, fetchNotes } from '@/data/remote/notesApi';
 import { useAuthStore } from '@/store/useAuthStore';

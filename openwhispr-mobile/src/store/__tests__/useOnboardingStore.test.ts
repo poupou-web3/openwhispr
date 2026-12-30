@@ -88,24 +88,17 @@ it('does not leave a step when persisting the transition fails', async () => {
   expect(useOnboardingStore.getState().currentStep).toBe('microphone');
 });
 
-it('routes Cloud through create-account, tracking-permission, and paywall before finishing', async () => {
+it('routes Cloud through create-account and finishes without tracking-permission or paywall', async () => {
   await useOnboardingStore.getState().goToStep('privacy-mode');
   await useOnboardingStore.getState().chooseMode('cloud', 'privacy-mode');
   expect(useOnboardingStore.getState().currentStep).toBe('create-account');
 
   await useOnboardingStore.getState().goNext('create-account');
-  expect(useOnboardingStore.getState().currentStep).toBe('tracking-permission');
-
-  await useOnboardingStore.getState().goNext('tracking-permission');
-  expect(useOnboardingStore.getState().currentStep).toBe('paywall');
-  expect(useOnboardingStore.getState().finished).toBe(false);
-
-  await useOnboardingStore.getState().goNext('paywall');
   expect(useOnboardingStore.getState().finished).toBe(true);
   expect(service.completeOnboarding).toHaveBeenCalledTimes(1);
 });
 
-it('routes Local through private-download, create-account, and tracking-permission without a paywall', async () => {
+it('routes Local through private-download and create-account without tracking-permission or paywall', async () => {
   await useOnboardingStore.getState().goToStep('privacy-mode');
   await useOnboardingStore.getState().chooseMode('private', 'privacy-mode');
   expect(useOnboardingStore.getState().currentStep).toBe('private-download');
@@ -118,9 +111,6 @@ it('routes Local through private-download, create-account, and tracking-permissi
   expect(useOnboardingStore.getState().currentStep).toBe('create-account');
 
   await useOnboardingStore.getState().goNext('create-account');
-  expect(useOnboardingStore.getState().currentStep).toBe('tracking-permission');
-
-  await useOnboardingStore.getState().goNext('tracking-permission');
   expect(useOnboardingStore.getState().finished).toBe(true);
   expect(service.completeOnboarding).toHaveBeenCalledTimes(1);
 });
@@ -167,11 +157,11 @@ it('finishes immediately when a returning user skips keyboard setup', async () =
 
 it('counts every post-Welcome step honestly without a false summit', () => {
   expect(getStepProgress('welcome')).toBeUndefined();
-  expect(getStepProgress('microphone', { mode: 'cloud' })).toEqual({ current: 1, total: 9 });
-  expect(getStepProgress('voice-agent', { mode: 'cloud' })).toEqual({ current: 4, total: 9 });
-  expect(getStepProgress('language', { mode: 'cloud' })).toEqual({ current: 5, total: 9 });
-  expect(getStepProgress('privacy-mode', { mode: 'cloud' })).toEqual({ current: 6, total: 9 });
-  expect(getStepProgress('paywall', { mode: 'cloud' })).toEqual({ current: 9, total: 9 });
+  expect(getStepProgress('microphone', { mode: 'cloud' })).toEqual({ current: 1, total: 7 });
+  expect(getStepProgress('voice-agent', { mode: 'cloud' })).toEqual({ current: 4, total: 7 });
+  expect(getStepProgress('language', { mode: 'cloud' })).toEqual({ current: 5, total: 7 });
+  expect(getStepProgress('privacy-mode', { mode: 'cloud' })).toEqual({ current: 6, total: 7 });
+  expect(getStepProgress('create-account', { mode: 'cloud' })).toEqual({ current: 7, total: 7 });
   expect(getStepProgress('microphone', { returningUser: true })).toEqual({ current: 1, total: 3 });
   expect(getStepProgress('keyboard-switch', { returningUser: true })).toEqual({
     current: 3,
@@ -263,7 +253,7 @@ it('skips keyboard-only steps on Android and skips already-granted mic on Back',
     await useOnboardingStore.getState().goNext('welcome');
     await useOnboardingStore.getState().goNext('microphone');
     expect(useOnboardingStore.getState().currentStep).toBe('language');
-    expect(getStepProgress('language', { mode: 'cloud' })).toEqual({ current: 2, total: 6 });
+    expect(getStepProgress('language', { mode: 'cloud' })).toEqual({ current: 2, total: 4 });
     expect(logTutorialCompletion).toHaveBeenCalledTimes(1);
   } finally {
     jest.restoreAllMocks();
@@ -325,7 +315,7 @@ it('migrates legacy v1/v2 paywall and create-account without skipping signup or 
   useOnboardingStore.setState(useOnboardingStore.getInitialState());
   await useOnboardingStore.getState().hydrate();
   expect(useOnboardingStore.getState()).toMatchObject({
-    currentStep: 'tracking-permission',
+    currentStep: 'create-account',
     tutorialCompleted: true,
   });
 });

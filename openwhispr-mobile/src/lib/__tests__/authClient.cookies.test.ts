@@ -54,7 +54,6 @@ it.each([
     (auth: AuthClientModule) => auth.signInWithEmail('user@example.com', 'password'),
   ],
   ['sign-up', (auth: AuthClientModule) => auth.signUpWithEmail('user@example.com', 'password')],
-  ['anonymous sign-in', (auth: AuthClientModule) => auth.signInAnonymously()],
   ['Google sign-in', (auth: AuthClientModule) => auth.signInWithGoogle()],
   ['Apple sign-in', (auth: AuthClientModule) => auth.signInWithApple()],
   ['Microsoft sign-in', (auth: AuthClientModule) => auth.signInWithMicrosoft()],
@@ -65,6 +64,17 @@ it.each([
     sessionCookie: 'better-auth.session_token=test-session.signature',
     error: null,
   });
+});
+
+it('disables anonymous sign-in without contacting the server', async () => {
+  const { auth, client } = loadAuthClient();
+  await expect(auth.signInAnonymously()).resolves.toMatchObject({
+    user: null,
+    sessionCookie: null,
+    status: null,
+    error: expect.stringMatching(/disabled/i),
+  });
+  expect(client.signIn.anonymous).not.toHaveBeenCalled();
 });
 
 it.each([null, ''])('treats an empty stored cookie (%s) as no session', async (cookie) => {

@@ -206,6 +206,7 @@ export const useAffiliateStore = create<AffiliateState>((set, get) => ({
       // A claim the server accepted is saved even when its caller gave up waiting,
       // so a retry finds it saved rather than trying to claim another creator.
       if (!ownsCandidate()) return false;
+      if (!status) return false;
       if (status === 'review') {
         if (isCallerCurrent()) set({ error: AFFILIATE_ERRORS.review });
         await stopAutoSubmit();

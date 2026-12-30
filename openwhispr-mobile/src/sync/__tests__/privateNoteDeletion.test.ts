@@ -11,8 +11,8 @@ jest.mock('@/data', () => ({
 }));
 jest.mock('@/store/useAuthStore', () => ({ useAuthStore: { getState: () => mockAuth } }));
 jest.mock('@/data/remote/notesApi', () => ({ deleteNote: jest.fn(), fetchNotes: jest.fn() }));
-jest.mock('@sentry/react-native', () => ({ captureMessage: jest.fn() }));
-import * as Sentry from '@sentry/react-native';
+jest.mock('@/lib/sentry', () => ({ Sentry: { captureMessage: jest.fn() } }));
+import { Sentry } from '@/lib/sentry';
 import { deleteNote, fetchNotes } from '@/data/remote/notesApi';
 import {
   clearPrivateNoteDeletionQueue,

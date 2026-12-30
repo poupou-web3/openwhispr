@@ -62,7 +62,8 @@ function createRegistryLoader({
     require("./downloadUtils")
       .getAssetDownloadSession()
       .fetch(...args),
-  isEnabled = () => process.env.OPENWHISPR_MODEL_REGISTRY_MODE !== "bundled",
+  // Bundled-only by default in this offline fork; set OPENWHISPR_MODEL_REGISTRY_MODE=remote to opt in.
+  isEnabled = () => process.env.OPENWHISPR_MODEL_REGISTRY_MODE === "remote",
   onError = () => {},
   startupDelayMs = 5000,
   intervalMs = 15 * 60 * 1000,

@@ -426,7 +426,12 @@ export const useAudioRecording = (toast, options = {}) => {
         // microphone; AudioManager confirms the same value once recording.
         setIsAssistantVoice(voiceAgentRequested);
         if (!(await attempt.admission) || !current()) return false;
-        const refresh = refreshEnterpriseIdentityForUse();
+        const tiny = manager.tinyLanguage?.();
+        if (tiny && (getManagedTranscriptionResolution() || voiceAgentRequested || translationRequested)) {
+          toast({ title: "TinyASR only supports personal, untranslated dictation.", variant: "default" });
+          return false;
+        }
+        const refresh = tiny ? null : refreshEnterpriseIdentityForUse();
         if (refresh) {
           try {
             await refresh;
@@ -448,6 +453,23 @@ export const useAudioRecording = (toast, options = {}) => {
         void Promise.resolve(manager.prepareMicCapture?.())
           .catch((error) => logger.warn("Mic preparation failed", { error: error?.message }))
           .finally(() => reportManagerLifecycle(manager, attempt));
+
+        if (tiny) {
+          const started = await manager.startTiny(tiny, attempt.sameOwner);
+          if (!started) return false;
+          if (!current()) {
+            manager.cancelRecording();
+            return false;
+          }
+          recordingStarted = true;
+          dictationErrorGenerationRef.current += 1;
+          dismissDictationError?.();
+          if (stopRequestedDuringStartRef.current) return manager.stopRecording();
+          startMediaPauseSession();
+          window.electronAPI?.registerCancelHotkey?.("Escape");
+          void playStartCue();
+          return true;
+        }
 
         // The floating dictation panel never takes focus, so the foreground app
         // is still the user's actual editing target here. Refresh it for
@@ -1063,6 +1085,60 @@ export const useAudioRecording = (toast, options = {}) => {
       onError: (error) => {
         setIsPreparing(false);
         setIsStopping(false);
+        if (error?.code === "TINY_ASR") {
+          const detected = error.detectedLanguage ? ` (${error.detectedLanguage.toUpperCase()})` : "";
+          const description =
+            error.reason === "secure_field"
+              ? "Dictation is blocked in secure password fields."
+              : error.uncertain
+                ? `Language detection${detected} was uncertain. Check the text or retry with an explicit language.`
+                : error.transcript
+                  ? `The original selection changed or direct insertion was unavailable${detected}.`
+                  : "Check the microphone and the installed language pack.";
+          showDictationError({
+            title: error.transcript ? "TinyASR held your transcript" : "TinyASR could not transcribe",
+            description,
+            transcript: error.transcript,
+            offerTranscript: Boolean(error.transcript),
+            retryable: false,
+          });
+          if (error.canRetry && error.sessionId) {
+            const overrideChoices = (error.candidates || []).filter(
+              (lang) => lang !== error.detectedLanguage
+            );
+            if (overrideChoices.length > 0) {
+              toast?.({
+                title: `Retry TinyASR in ${overrideChoices.map((l) => l.toUpperCase()).join(" / ")}?`,
+                description: "The raw audio buffer stays in memory only until dismissed.",
+                variant: "default",
+                action: {
+                  label: `Retry ${overrideChoices[0].toUpperCase()}`,
+                  onClick: async () => {
+                    try {
+                      const retried = await audioManagerRef.current.retryTiny(
+                        error.sessionId,
+                        overrideChoices[0]
+                      );
+                      if (retried?.inserted) dismissDictationError?.();
+                      else if (retried?.text) {
+                        showDictationError({
+                          title: `TinyASR (${overrideChoices[0].toUpperCase()}) held your transcript`,
+                          description: "Copy or insert manually from the preview.",
+                          transcript: retried.text,
+                          offerTranscript: true,
+                          retryable: false,
+                        });
+                      }
+                    } finally {
+                      void audioManagerRef.current.discardTiny(error.sessionId).catch(() => {});
+                    }
+                  },
+                },
+              });
+            }
+          }
+          return;
+        }
         if (error?.code === "TRANSCRIPTION_CANCELLED" || error?.code === "REASON_CANCELLED") return;
         onDemoEventRef.current?.({
           kind: demoKindRef.current,
@@ -1670,6 +1746,11 @@ export const useAudioRecording = (toast, options = {}) => {
     );
     const loadAndWarmSttConfig = (warmOptions) => {
       const manager = audioManagerRef.current;
+      const tiny = manager.tinyLanguage?.();
+      if (tiny) {
+        void window.electronAPI?.tinyASRManage?.("prewarm", tiny).catch(() => {});
+        return;
+      }
       loadSttConfig(manager).then((installed) => {
         // A warm redials the stream, so it is skipped while a dictation runs or
         // starts; the warm after a finished (not cancelled) recording covers it.

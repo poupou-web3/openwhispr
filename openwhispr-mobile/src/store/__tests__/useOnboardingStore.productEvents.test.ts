@@ -45,7 +45,7 @@ beforeEach(() => {
 
 describe('useOnboardingStore onboarding milestone', () => {
   it('records the completion once it is persisted, with its mode and flow', async () => {
-    useOnboardingStore.setState({ currentStep: 'tracking-permission', selectedMode: 'private' });
+    useOnboardingStore.setState({ currentStep: 'create-account', selectedMode: 'private' });
     await useOnboardingStore.getState().finish();
 
     expect(mockCompleteOnboarding).toHaveBeenCalledTimes(1);
@@ -58,7 +58,7 @@ describe('useOnboardingStore onboarding milestone', () => {
 
   it('records nothing when persisting the completion fails', async () => {
     mockCompleteOnboarding.mockRejectedValue(new Error('SecureStore unavailable'));
-    useOnboardingStore.setState({ currentStep: 'tracking-permission', selectedMode: 'private' });
+    useOnboardingStore.setState({ currentStep: 'create-account', selectedMode: 'private' });
     await expect(useOnboardingStore.getState().finish()).rejects.toThrow();
 
     expect(mockRecordOnboardingCompleted).not.toHaveBeenCalled();
@@ -69,7 +69,7 @@ describe('useOnboardingStore onboarding milestone', () => {
     await useOnboardingStore.getState().finish();
     expect(mockRecordOnboardingCompleted).not.toHaveBeenCalled();
 
-    useOnboardingStore.setState({ currentStep: 'tracking-permission', selectedMode: 'private' });
+    useOnboardingStore.setState({ currentStep: 'create-account', selectedMode: 'private' });
     await Promise.all([
       useOnboardingStore.getState().finish(),
       useOnboardingStore.getState().finish(),
@@ -80,7 +80,7 @@ describe('useOnboardingStore onboarding milestone', () => {
 
   it('a completion after Reset is a replay', async () => {
     await useOnboardingStore.getState().reset();
-    useOnboardingStore.setState({ currentStep: 'paywall', selectedMode: 'providers' });
+    useOnboardingStore.setState({ currentStep: 'create-account', selectedMode: 'providers' });
     await useOnboardingStore.getState().finish();
 
     expect(mockRecordOnboardingCompleted).toHaveBeenCalledWith(

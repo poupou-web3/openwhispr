@@ -83,6 +83,9 @@ final class TypingSession {
   var emojiForWord: ((String) -> String?)?
   /// Called whenever the session learns a new word so decoders (such as swipe) can index it immediately.
   var onWordLearned: ((String) -> Void)?
+  /// Optional 4-gram/3-gram contextual backoff predictor; disabled until benchmarks confirm gain over 2-gram baseline.
+  var contextualPredictor: ContextualPredictor?
+  var useContextualPredictor = false
 
   /// The text before the cursor, as far as the keyboard knows it.
   private(set) var tail = ""
@@ -189,14 +192,51 @@ final class TypingSession {
 
   private struct Context {
     var previous: String?
+    var previousWords: [String] = []
     var sentenceStart: Bool
     /// The word touches a symbol that makes it part of an address or identifier.
     var glued: Bool
   }
 
+  /// Extracts up to `maxCount` preceding words in the current sentence before `index`.
+  private func precedingWords(before index: String.Index, maxCount: Int = 3) -> [String] {
+    var words: [String] = []
+    var cursor = index
+    while words.count < maxCount && cursor > tail.startIndex {
+      let head = tail[..<cursor]
+      // Stop on sentence enders or newlines.
+      let trimmed = head.reversed().drop(while: { $0 == " " || $0 == "," || $0 == ";" || $0 == ":" })
+      guard let last = trimmed.first, !last.isNewline else { break }
+      let closers: Set<Character> = ["\"", "\u{201D}", "\u{201C}", "\u{2019}", ")", "]", "\u{00BB}"]
+      let significant = trimmed.drop(while: { closers.contains($0) }).first ?? last
+      if significant == "." || significant == "!" || significant == "?" { break }
+      // Handle French elisions (e.g. "l'").
+      if TypingSession.isApostrophe(last) {
+        let endIdx = head.index(head.endIndex, offsetBy: -(head.reversed().prefix(while: { $0 == " " || $0 == "," || $0 == ";" || $0 == ":" }).count))
+        let letters = head[..<endIdx].dropLast()
+        let start = letters.lastIndex(where: { !TypingSession.isWordCharacter($0) }).map { letters.index(after: $0) } ?? letters.startIndex
+        if start < letters.endIndex {
+          words.append(String(letters[start...]).lowercased() + "'")
+          cursor = start
+          continue
+        }
+        break
+      }
+      let wordRev = trimmed.prefix(while: { TypingSession.isWordCharacter($0) })
+      if wordRev.isEmpty { break }
+      let word = String(wordRev.reversed())
+      let skippedCount = head.reversed().prefix(while: { $0 == " " || $0 == "," || $0 == ";" || $0 == ":" }).count + wordRev.count
+      let wordStart = head.index(head.endIndex, offsetBy: -skippedCount)
+      let afterElision = word[lastWordStart(in: word[...])...]
+      words.append(afterElision.isEmpty ? word : String(afterElision))
+      cursor = wordStart
+    }
+    return words.reversed()
+  }
+
   private func context(before wordStart: String.Index) -> Context {
     let head = tail[..<wordStart]
-    guard let last = head.last else { return Context(previous: nil, sentenceStart: true, glued: false) }
+    guard let last = head.last else { return Context(previous: nil, previousWords: [], sentenceStart: true, glued: false) }
     if !last.isWhitespace {
       // "l'ami": the word before is the elision, as the word list writes it.
       if TypingSession.isApostrophe(last) {
@@ -204,7 +244,8 @@ final class TypingSession {
         if lastWordStart(in: run) == run.endIndex {
           let letters = run.dropLast()
           let start = letters.lastIndex(where: TypingSession.isApostrophe).map { letters.index(after: $0) } ?? letters.startIndex
-          return Context(previous: letters[start...].lowercased() + "'", sentenceStart: false, glued: false)
+          let prev = letters[start...].lowercased() + "'"
+          return Context(previous: prev, previousWords: precedingWords(before: wordStart), sentenceStart: false, glued: false)
         }
       }
       // Spanish opens a question or an exclamation with a mark of its own, which changes
@@ -214,29 +255,30 @@ final class TypingSession {
       }
       let opening: Set<Character> = ["(", "[", "{", "\"", "\u{201C}", "\u{201E}", "\u{2018}", "\u{00AB}"]
       if opening.contains(last) {
-        return Context(previous: nil, sentenceStart: head.dropLast().allSatisfy(\.isWhitespace), glued: false)
+        return Context(previous: nil, previousWords: [], sentenceStart: head.dropLast().allSatisfy(\.isWhitespace), glued: false)
       }
-      return Context(previous: nil, sentenceStart: false, glued: true)
+      return Context(previous: nil, previousWords: [], sentenceStart: false, glued: true)
     }
     let trimmed = head.reversed().drop(while: { $0 == " " })
-    guard let before = trimmed.first else { return Context(previous: nil, sentenceStart: true, glued: false) }
-    if before.isNewline { return Context(previous: nil, sentenceStart: true, glued: false) }
+    guard let before = trimmed.first else { return Context(previous: nil, previousWords: [], sentenceStart: true, glued: false) }
+    if before.isNewline { return Context(previous: nil, previousWords: [], sentenceStart: true, glued: false) }
     // “ closes a German quotation.
     let closers: Set<Character> = ["\"", "\u{201D}", "\u{201C}", "\u{2019}", ")", "]", "\u{00BB}"]
     let significant = trimmed.drop(while: { closers.contains($0) }).first ?? before
     if significant == "." || significant == "!" || significant == "?" {
-      return Context(previous: nil, sentenceStart: true, glued: false)
+      return Context(previous: nil, previousWords: [], sentenceStart: true, glued: false)
     }
     // The word before, across a comma or the like.
     let word = trimmed.drop(while: { !TypingSession.isWordCharacter($0) && !$0.isNumber })
       .prefix(while: TypingSession.isWordCharacter)
     let skipped = trimmed.prefix(while: { !TypingSession.isWordCharacter($0) })
     if word.isEmpty || skipped.contains(where: \.isNumber) {
-      return Context(previous: nil, sentenceStart: false, glued: false)
+      return Context(previous: nil, previousWords: [], sentenceStart: false, glued: false)
     }
     let previous = String(word.reversed())
     let afterElision = previous[lastWordStart(in: previous[...])...]
-    return Context(previous: afterElision.isEmpty ? nil : String(afterElision), sentenceStart: false, glued: false)
+    let prev = afterElision.isEmpty ? nil : String(afterElision)
+    return Context(previous: prev, previousWords: precedingWords(before: wordStart), sentenceStart: false, glued: false)
   }
 
   // MARK: Keys
@@ -632,8 +674,19 @@ final class TypingSession {
     let context = context(before: word.startIndex)
     guard !word.isEmpty else {
       guard !context.glued else { return [] }
-      var slots = corrector.predictions(after: context.previous, sentenceStart: context.sentenceStart)
-        .map { Suggestion(text: $0, kind: .word) }
+      let predicted: [String]
+      if useContextualPredictor, let contextualPredictor {
+        let token = contextualPredictor.nextGeneration()
+        predicted = contextualPredictor.predict(
+          previousWords: context.previousWords,
+          sentenceStart: context.sentenceStart,
+          limit: 3,
+          token: token
+        )
+      } else {
+        predicted = corrector.predictions(after: context.previous, sentenceStart: context.sentenceStart)
+      }
+      var slots = predicted.map { Suggestion(text: $0, kind: .word) }
       if let previous = context.previous, let emoji = emojiForWord?(previous.lowercased()) {
         slots = Array(slots.prefix(2)) + [Suggestion(text: emoji, kind: .emoji)]
       }

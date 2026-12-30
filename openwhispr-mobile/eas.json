@@ -7,7 +7,6 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
-      "channel": "development",
       "ios": {
         "image": "sdk-58",
         "buildConfiguration": "Debug"
@@ -15,14 +14,12 @@
     },
     "preview": {
       "distribution": "internal",
-      "channel": "preview",
       "ios": {
         "image": "sdk-58"
       }
     },
     "production": {
       "autoIncrement": true,
-      "channel": "production",
       "env": {
         "BRAND_FONTS_REQUIRED": "1"
       },

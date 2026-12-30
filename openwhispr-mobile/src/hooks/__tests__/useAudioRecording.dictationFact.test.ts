@@ -142,22 +142,16 @@ afterEach(async (): Promise<void> => {
 
 const mockRecordDictation = jest.mocked(recordDictationCompleted);
 
-it('original dictation reports its words as heard, before cleanup and snippets', async () => {
+it('does not emit dictation telemetry even when recording original dictation', async () => {
   mockTranscribe.mockResolvedValue(
     transcribed('Meet Dana at three. Best regards, Josh', 'meet dana at three', 'local'),
   );
 
   await recordAndStop({ recordsDictation: true });
 
-  expect(mockRecordDictation).toHaveBeenCalledTimes(1);
-  expect(mockRecordDictation).toHaveBeenCalledWith({
-    context: expect.any(Object),
-    captureId: expect.stringMatching(/^recording-[0-9a-f-]{36}$/),
-    words: 4,
-    provider: 'local',
-    source: 'dictation',
-    retranscribe: false,
-  });
+  expect(mockRecordDictation).not.toHaveBeenCalled();
+  expect(mockProductEvents.dictations()).toEqual([]);
+  expect(mockProductEvents.queuedDictations()).toEqual([]);
 });
 
 it('a recording that is not original dictation reports nothing', async () => {
@@ -186,9 +180,7 @@ it('a cloud retry of a recording the phone could not transcribe is a re-transcri
     retryWithCloud?.();
   });
 
-  expect(mockRecordDictation).toHaveBeenCalledWith(
-    expect.objectContaining({ words: 1, provider: 'cloud', retranscribe: true }),
-  );
+  expect(mockRecordDictation).not.toHaveBeenCalled();
 });
 
 it('a cancelled, failed or silent recording reports nothing', async () => {
@@ -257,22 +249,14 @@ it('keeps the account from recording start when another account owns stop and co
   await mockProductEvents.settle();
 
   expect(mockProductEvents.dictations()).toEqual([]);
-  expect(mockProductEvents.queuedDictations()).toEqual([
-    expect.objectContaining({ owner_user_id: 'capture-account' }),
-  ]);
-  expect(mockProductEvents.countedWords()).toEqual({ 'capture-account': 4 });
+  expect(mockProductEvents.queuedDictations()).toEqual([]);
+  expect(mockProductEvents.countedWords()).toEqual({});
   await mockProductEvents.signInAs(CAPTURE_ACCOUNT);
   await mockProductEvents.settle();
-  expect(mockProductEvents.dictations()).toEqual([
-    {
-      owner: 'capture-account',
-      cookie: 'capture-cookie',
-      properties: expect.objectContaining({ word_count: 4 }),
-    },
-  ]);
+  expect(mockProductEvents.dictations()).toEqual([]);
 });
 
-it('keeps a practice capture excluded after onboarding finishes', async (): Promise<void> => {
+it('keeps a practice capture excluded and emits no telemetry after onboarding finishes', async (): Promise<void> => {
   mockProductEvents.setPractice(true);
   mockTranscribe.mockResolvedValue(transcribed('Practice words.'));
   const hook = renderHook(() => useAudioRecording({ recordsDictation: true }));
@@ -286,8 +270,6 @@ it('keeps a practice capture excluded after onboarding finishes', async (): Prom
   });
   await mockProductEvents.settle();
 
-  expect(mockProductEvents.dictations()).toEqual([
-    expect.objectContaining({ properties: expect.objectContaining({ is_practice: true }) }),
-  ]);
+  expect(mockProductEvents.dictations()).toEqual([]);
   expect(mockProductEvents.countedWords()).toEqual({});
 });

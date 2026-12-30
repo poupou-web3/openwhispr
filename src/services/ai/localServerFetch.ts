@@ -73,6 +73,25 @@ export function localServerFetch(
       }
       init = { ...init, body: JSON.stringify({ ...body, ...params }) };
     }
+    if (typeof window !== "undefined" && window.electronAPI?.providerHttpFetch) {
+      const headers: Record<string, string> = {};
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          headers[key] = value;
+        });
+      }
+      const res = await window.electronAPI.providerHttpFetch({
+        url: url.toString(),
+        method: init?.method || "POST",
+        headers,
+        bodyText: typeof init?.body === "string" ? init.body : undefined,
+      });
+      return new Response(res.bodyText, {
+        status: res.status,
+        statusText: res.statusText,
+        headers: res.headers,
+      });
+    }
     return fetch(url, init);
   };
 }

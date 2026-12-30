@@ -1,6 +1,8 @@
-jest.mock('@sentry/react-native', () => ({
-  captureException: jest.fn(),
-  captureMessage: jest.fn(),
+jest.mock('@/lib/sentry', () => ({
+  Sentry: {
+    captureException: jest.fn(),
+    captureMessage: jest.fn(),
+  },
 }));
 
 const mockSyncState = new Map<string, string>();

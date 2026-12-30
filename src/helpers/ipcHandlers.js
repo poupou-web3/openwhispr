@@ -7234,6 +7234,20 @@ class IPCHandlers {
       return this.parakeetManager.checkModelStatus(modelName);
     });
 
+    require("./tinyASR").registerTinyASR({
+      app,
+      ipcMain,
+      windows: this.windowManager,
+      policy: this._localModelPolicy,
+      clipboardManager: this.clipboardManager,
+      powerMonitor,
+      databaseManager: this.databaseManager,
+    });
+    require("./providerHttpProxy").registerProviderHttpProxy({
+      ipcMain,
+      windows: this.windowManager,
+    });
+
     ipcMain.handle("list-parakeet-models", async () => {
       return this.parakeetManager.listParakeetModels();
     });
@@ -10553,7 +10567,23 @@ class IPCHandlers {
     // Electron doesn't auto-attach jar cookies on top of our explicit headers.
     const controlOrigins = () =>
       [getApiUrl(), getRendererAuthUrl()].filter(Boolean).map((url) => new URL(url).origin);
+    const { isStrictOfflineMode, isLoopbackHost } = require("./providerHttpProxy");
     const networkAllowed = (url) => {
+      if (isStrictOfflineMode()) {
+        try {
+          const parsed = new URL(url);
+          if (["file:", "devtools:", "data:", "blob:"].includes(parsed.protocol)) return true;
+          if (
+            ["http:", "https:", "ws:", "wss:"].includes(parsed.protocol) &&
+            isLoopbackHost(parsed.hostname)
+          ) {
+            return true;
+          }
+          return false;
+        } catch {
+          return false;
+        }
+      }
       const authUrl = getRendererAuthUrl();
       return devicePolicyNetworkAllowed(
         this.effectivePolicyManager.getCurrent(),
@@ -10747,76 +10777,16 @@ class IPCHandlers {
       }
       return result;
     };
-    try {
-      const ActivationDatabase = require("better-sqlite3");
-      const activationDb = new ActivationDatabase(
-        path.join(app.getPath("userData"), "meta-activation.db")
-      );
-      activationDb.pragma("foreign_keys = ON");
-      this.metaActivation = new MetaActivation({
-        db: activationDb,
-        getScope: () =>
-          accountScopeBinding.resolveActiveAccountScope({
-            ...tokenStore.getState(),
-            binding: accountScopeBinding.read(),
-          }),
-        request: handleBackgroundCloudApiRequest,
-        logger: debugLogger,
-      });
-      this.metaActivation.start();
-      // A machine that slept through the hourly re-sync takes server time
-      // again on wake, before its next batch.
-      powerMonitor.on("resume", () => void this.metaActivation?.resync());
-    } catch {
-      // Marketing bookkeeping must never prevent ordinary dictation/startup.
-      debugLogger.warn("Activation storage unavailable");
-    }
-    // Dashboard funnel milestones (app sign-in, onboarding completion). Like
-    // activation, it must never stand in the way of dictation or startup.
-    try {
-      this.productEvents = new ProductEvents({
-        store: createProductEventsStore(productEventsFile()),
-        getScope: () =>
-          accountScopeBinding.resolveActiveAccountScope({
-            ...tokenStore.getState(),
-            binding: accountScopeBinding.read(),
-          }),
-        request: handleBackgroundCloudApiRequest,
-        getAppVersion: () => app.getVersion(),
-        logger: debugLogger,
-      });
-      void this.productEvents.flush();
-    } catch {
-      debugLogger.warn("Product events storage unavailable");
-    }
-    ipcMain.handle("product-events-record-app-session", (_event, context) =>
-      this.productEvents?.recordAppSession(context)
-    );
-    ipcMain.handle("product-events-record-onboarding-completed", (_event, completion) =>
-      this.productEvents?.recordOnboardingCompleted(completion)
-    );
-    ipcMain.handle("product-events-record-dictation", (_event, dictation) => {
-      const startedAt = Date.parse(dictation?.startedAt);
-      // History's recovery fallback uses the current account. A funnel fact
-      // needs a proven live origin instead, including an explicitly guest one.
-      if (
-        !Number.isFinite(startedAt) ||
-        startedAt < this.databaseManager._accountTrackedSince ||
-        startedAt > Date.now()
-      ) {
-        return;
-      }
-      const accountId = this.databaseManager._accountSpokenUnder(dictation.startedAt);
-      if (!accountId) return;
-      return this.productEvents?.recordDictationCompleted(
-        {
-          ...dictation,
-          // While onboarding holds the app only its try-it dictation can run.
-          practice: this.windowManager?.isOnboardingActive() !== false,
-        },
-        { accountId, authGeneration: null }
-      );
-    });
+    // MetaActivation and ProductEvents are disabled in this privacy-hardened offline fork:
+    // no activation database, no persistent installationId, no 30s background timer or uploads.
+    this.metaActivation = null;
+    this.productEvents = null;
+    ipcMain.handle("product-events-record-app-session", () => ({ ok: false, disabled: true }));
+    ipcMain.handle("product-events-record-onboarding-completed", () => ({
+      ok: false,
+      disabled: true,
+    }));
+    ipcMain.handle("product-events-record-dictation", () => ({ ok: false, disabled: true }));
     ipcMain.handle("activation-close", async () => {
       await Promise.race([
         this.metaActivation?.close(),

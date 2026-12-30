@@ -89,8 +89,8 @@ afterEach(() => {
   else process.env.APPIMAGE = originalAppImage;
 });
 
-test("startup and periodic checks run whether or not automatic updates are on", async (t) => {
-  for (const enabled of [true, false, null]) {
+test("startup and periodic checks run only when automatic updates are enabled", async (t) => {
+  for (const enabled of [false, null]) {
     t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
     const autoUpdater = makeAutoUpdater();
     const manager = createUpdateManager(autoUpdater);
@@ -98,15 +98,30 @@ test("startup and periodic checks run whether or not automatic updates are on", 
 
     manager.checkForUpdatesOnStartup();
     t.mock.timers.tick(STARTUP_DELAY_MS);
-    assert.equal(autoUpdater.calls, 1, `startup check with preference ${enabled}`);
     await new Promise(setImmediate);
     t.mock.timers.tick(PERIODIC_INTERVAL_MS);
-    assert.equal(autoUpdater.calls, 2, `periodic check with preference ${enabled}`);
     await new Promise(setImmediate);
+    assert.equal(autoUpdater.calls, 0, `no background check with preference ${enabled}`);
 
     manager.cleanup();
     t.mock.timers.reset();
   }
+
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const autoUpdater = makeAutoUpdater();
+  const manager = createUpdateManager(autoUpdater);
+  manager.setAutoUpdatesEnabled(true);
+
+  manager.checkForUpdatesOnStartup();
+  t.mock.timers.tick(STARTUP_DELAY_MS);
+  assert.equal(autoUpdater.calls, 1, "startup check with preference true");
+  await new Promise(setImmediate);
+  t.mock.timers.tick(PERIODIC_INTERVAL_MS);
+  assert.equal(autoUpdater.calls, 2, "periodic check with preference true");
+  await new Promise(setImmediate);
+
+  manager.cleanup();
+  t.mock.timers.reset();
 });
 
 test("before the renderer syncs the preference, an available update is not downloaded", () => {
@@ -194,6 +209,7 @@ test("a failed background check only reaches renderers as update-error", (t) => 
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const autoUpdater = makeAutoUpdater({ offline: true });
   const manager = createUpdateManager(autoUpdater);
+  manager.setAutoUpdatesEnabled(true);
   const sent = [];
   manager.setWindowManager({
     mainWindow: makeRendererWindow(sent),

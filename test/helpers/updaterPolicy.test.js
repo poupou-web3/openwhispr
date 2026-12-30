@@ -498,6 +498,7 @@ test("a held verdict answers without waiting for the network lookup", async () =
 test("a startup check refused for want of a verdict runs once the verdict lands", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const { manager, autoUpdater, setPolicy } = setup({ snapshot: { success: false } });
+  manager.setAutoUpdatesEnabled(true);
   manager.checkForUpdatesOnStartup();
   t.mock.timers.tick(3000);
   await flush();

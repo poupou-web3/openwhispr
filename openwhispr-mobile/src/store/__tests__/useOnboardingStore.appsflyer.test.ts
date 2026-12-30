@@ -76,7 +76,7 @@ describe('useOnboardingStore AppsFlyer events', () => {
   });
 
   it('does not log completion when onboarding is persisted at the terminal step', async () => {
-    useOnboardingStore.setState({ currentStep: 'paywall' });
+    useOnboardingStore.setState({ currentStep: 'create-account' });
     await useOnboardingStore.getState().finish();
 
     expect(mockCompleteOnboarding).toHaveBeenCalledTimes(1);
@@ -85,9 +85,9 @@ describe('useOnboardingStore AppsFlyer events', () => {
   });
 
   it('does not persist completion again once onboarding is finished', async () => {
-    useOnboardingStore.setState({ currentStep: 'paywall' });
+    useOnboardingStore.setState({ currentStep: 'create-account' });
     await useOnboardingStore.getState().finish();
-    useOnboardingStore.setState({ currentStep: 'paywall' });
+    useOnboardingStore.setState({ currentStep: 'create-account' });
     await useOnboardingStore.getState().finish();
 
     expect(mockCompleteOnboarding).toHaveBeenCalledTimes(1);
@@ -97,7 +97,7 @@ describe('useOnboardingStore AppsFlyer events', () => {
     const deferredPersistence = createDeferredPromise();
     mockCompleteOnboarding.mockReturnValueOnce(deferredPersistence.promise);
 
-    useOnboardingStore.setState({ currentStep: 'paywall' });
+    useOnboardingStore.setState({ currentStep: 'create-account' });
     const firstCompletion = useOnboardingStore.getState().finish();
     const secondCompletion = useOnboardingStore.getState().finish();
 
@@ -112,7 +112,7 @@ describe('useOnboardingStore AppsFlyer events', () => {
   it('does not log a failed completion and allows a later retry', async () => {
     mockCompleteOnboarding.mockRejectedValueOnce(new Error('secure storage unavailable'));
 
-    useOnboardingStore.setState({ currentStep: 'paywall' });
+    useOnboardingStore.setState({ currentStep: 'create-account' });
     await expect(useOnboardingStore.getState().finish()).rejects.toThrow(
       'secure storage unavailable',
     );
@@ -121,7 +121,7 @@ describe('useOnboardingStore AppsFlyer events', () => {
 
     mockCompleteOnboarding.mockResolvedValueOnce(undefined);
 
-    useOnboardingStore.setState({ currentStep: 'paywall' });
+    useOnboardingStore.setState({ currentStep: 'create-account' });
     await useOnboardingStore.getState().finish();
 
     expect(mockCompleteOnboarding).toHaveBeenCalledTimes(2);

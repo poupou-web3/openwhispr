@@ -46,14 +46,14 @@ export function createProductEventsCaptureRig(): CaptureRig {
   const events = createProductEvents({
     storage: {
       getItem: async (): Promise<string | null> => serialized,
-      setItem: async (_key, value): Promise<void> => {
+      setItem: async (_key: string, value: string): Promise<void> => {
         serialized = value;
       },
     },
     getIdentity: () => identity,
     getConsent: () => true,
     isOnboarding: () => practice,
-    request: async (path, body, cookie): Promise<ProductEventsResponse> => {
+    request: async (path: string, body: unknown, cookie?: string | { signal?: AbortSignal }): Promise<ProductEventsResponse> => {
       if (path.endsWith('/app-session')) {
         return {
           status: 200,
@@ -64,7 +64,7 @@ export function createProductEventsCaptureRig(): CaptureRig {
         };
       }
       const batch = body as Batch;
-      batches.push({ batch, cookie });
+      batches.push({ batch, cookie: typeof cookie === 'string' ? cookie : '' });
       return { status: 200, body: { accepted: batch.events.map((event) => event.event_id) } };
     },
     os: 'ios',

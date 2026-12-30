@@ -1763,6 +1763,32 @@ async function startApp() {
 
   // Phase 1: Core managers + IPC handlers before windows
   initializeCoreManagers();
+  // Defense-in-depth: restrict Electron permissions to microphone ("media") on our own origin only,
+  // and block attaching arbitrary <webview> tags across all webContents.
+  const isOwnAppOrigin = (rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    if (rawUrl.startsWith("file://")) return true;
+    try {
+      const parsed = new URL(rawUrl);
+      return (
+        process.env.NODE_ENV === "development" &&
+        ["localhost", "127.0.0.1"].includes(parsed.hostname)
+      );
+    } catch {
+      return false;
+    }
+  };
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const origin = details?.requestingUrl || webContents?.getURL?.() || "";
+    callback(permission === "media" && isOwnAppOrigin(origin));
+  });
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    const origin = requestingOrigin || webContents?.getURL?.() || "";
+    return permission === "media" && isOwnAppOrigin(origin);
+  });
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("will-attach-webview", (event) => event.preventDefault());
+  });
   installManagedNetworkGuard({
     app,
     session,
@@ -2207,8 +2233,10 @@ async function startApp() {
     });
   }
 
-  // Auto-download diarization models if binary is available
+  // Automatic startup downloads are disabled in this offline privacy-hardened fork.
+  // Models are downloaded only on explicit user action.
   if (
+    process.env.OPENWHISPR_AUTO_DOWNLOAD_DIARIZATION === "1" &&
     diarizationManager.getBinaryPath() &&
     (!diarizationManager.isModelDownloaded() || !diarizationManager.isVadModelDownloaded())
   ) {

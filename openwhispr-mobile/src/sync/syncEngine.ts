@@ -6,7 +6,7 @@ import {
   SyncStalledError,
   type SyncCheckpoint,
 } from './syncContext';
-import * as Sentry from '@sentry/react-native';
+import { Sentry } from '@/lib/sentry';
 import * as Network from 'expo-network';
 import { AppState, type AppStateStatus } from 'react-native';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -362,7 +362,8 @@ async function runSyncNow(reason: SyncReason): Promise<void> {
     return new Promise((resolve) => pendingTriggerWaiters.push(resolve));
   }
 
-  const cloudBackupEnabled = useConfigStore.getState().config?.cloudBackupEnabled ?? true;
+  const cloudBackupEnabled = useConfigStore.getState().config?.cloudBackupEnabled ?? false;
+  if (!cloudBackupEnabled) return;
 
   // Foreground triggers fire on every AppState→active transition, which can
   // be noisy (window focus, sim re-focus). Skip if we synced very recently.
@@ -489,7 +490,7 @@ async function runSyncNow(reason: SyncReason): Promise<void> {
       // that started while it was on would keep pushing notes/dictionary after the
       // user opted out. Pulls above are harmless downloads; pushes must stop the
       // instant the opt-out lands.
-      if (!(useConfigStore.getState().config?.cloudBackupEnabled ?? true)) {
+      if (!(useConfigStore.getState().config?.cloudBackupEnabled ?? false)) {
         useSyncStore.getState().set({
           status: 'idle',
           lastError: null,
@@ -749,6 +750,11 @@ let appStateSub: { remove(): void } | null = null;
 let networkSub: { remove(): void } | null = null;
 
 export function initSyncTriggers(): void {
+  // Background cloud sync is disabled by default in this offline-first fork.
+  return;
+}
+
+function _legacyInitSyncTriggers(): void {
   if (appStateSub) return;
 
   appStateSub = AppState.addEventListener('change', (s: AppStateStatus) => {

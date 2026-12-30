@@ -80,15 +80,13 @@ describe('withAppDelegateLinks', () => {
     );
   });
 
-  it('is registered after react-native-appsflyer in app.base.json so its LIFO mod runs first', () => {
+  it('is not registered alongside react-native-appsflyer in app.base.json', () => {
     const appBase = require('../../../app.base.json');
     const pluginNames = (appBase.expo.plugins as unknown[]).map((entry) =>
       Array.isArray(entry) ? entry[0] : entry,
     );
-    const appsFlyerIndex = pluginNames.indexOf('react-native-appsflyer');
-    const linksIndex = pluginNames.indexOf('./plugins/app-delegate-links/withAppDelegateLinks');
 
-    expect(appsFlyerIndex).toBeGreaterThanOrEqual(0);
-    expect(linksIndex).toBeGreaterThan(appsFlyerIndex);
+    expect(pluginNames).not.toContain('react-native-appsflyer');
+    expect(pluginNames).not.toContain('./plugins/app-delegate-links/withAppDelegateLinks');
   });
 });

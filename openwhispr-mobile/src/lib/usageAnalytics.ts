@@ -1,7 +1,6 @@
 import type { UserConfig } from '@/types';
 
-// Usage Analytics defaults to on once the saved config has loaded. Before that
-// the preference is unknown, so callers fail closed.
-export function isUsageAnalyticsAllowed(config: UserConfig | null): boolean {
-  return config !== null && (config.usageAnalyticsEnabled ?? true);
+// Usage analytics and telemetry are disabled unconditionally in this offline fork.
+export function isUsageAnalyticsAllowed(_config: UserConfig | null): boolean {
+  return false;
 }

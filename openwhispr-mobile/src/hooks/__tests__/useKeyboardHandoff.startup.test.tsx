@@ -481,14 +481,10 @@ it('restores local startup before cold capture without waiting for account netwo
   expect(mockSnapshotKeyboardTranslation).toHaveBeenCalledWith(expect.any(String), ACCOUNT);
   await restoreAccount();
   await stopRecording();
-  expect(dictations()).toEqual([
-    expect.objectContaining({
-      properties: expect.objectContaining({ word_count: 2, is_practice: false }),
-    }),
-  ]);
+  expect(dictations()).toEqual([]);
 });
 
-it('makes native hotkey starts ready after local hydration and captures their original cached owner', async () => {
+it('makes native hotkey starts ready after local hydration without emitting telemetry', async () => {
   jest.spyOn(Linking, 'getInitialURL').mockResolvedValue(null);
   render(<RootLayout />);
   await settle();
@@ -499,7 +495,7 @@ it('makes native hotkey starts ready after local hydration and captures their or
   act(() => mockBackgroundStartedListener!());
   await restoreAccount();
   await stopRecording();
-  expect(dictations()).toHaveLength(1);
+  expect(dictations()).toHaveLength(0);
 });
 
 it.each(['guest', 'anonymous', 'opt-out', 'signed-out'] as const)(
@@ -592,15 +588,11 @@ it('keeps a cached account capture queued while another account is validated', a
   await stopRecording();
   expect(dictations()).toHaveLength(0);
   await restoreAccount();
-  await waitFor(() => expect(dictations()).toHaveLength(1));
-  expect(
-    mockRequests
-      .filter((batch) => batch.events.some((event) => event.event_name === 'dictation_completed'))
-      .map((batch) => batch.expected_user_id),
-  ).toEqual(['restored-account']);
+  await settle();
+  expect(dictations()).toHaveLength(0);
 });
 
-it('releases an ordinary native start only after local startup and counts its delivered text', async () => {
+it('releases an ordinary native start only after local startup without emitting telemetry', async () => {
   jest.spyOn(Linking, 'getInitialURL').mockResolvedValue(null);
   const nativeJobId = `${Date.now()}-pending-native`;
   items.set('keyboard_recording_job_id', nativeJobId);
@@ -616,7 +608,7 @@ it('releases an ordinary native start only after local startup and counts its de
   expect(items.get('keyboard_recording_job_id')).toBe(nativeJobId);
   await restoreAccount();
   await stopRecording();
-  expect(dictations()).toHaveLength(1);
+  expect(dictations()).toHaveLength(0);
 });
 
 it('lets a queued URL supersede the original native job before native readiness is released', async () => {
@@ -637,7 +629,7 @@ it('lets a queued URL supersede the original native job before native readiness 
   expect(nativeReplays).toBe(0);
   await restoreAccount();
   await stopRecording();
-  expect(dictations()).toHaveLength(1);
+  expect(dictations()).toHaveLength(0);
 });
 
 it('keeps a pending cancellation visible to native replay while releasing readiness', async () => {
@@ -690,5 +682,5 @@ it('waits for the asynchronous local cached session before releasing cold record
   expect(useAuthStore.getState().isInitialized).toBe(false);
   await restoreAccount();
   await stopRecording();
-  expect(dictations()).toHaveLength(1);
+  expect(dictations()).toHaveLength(0);
 });

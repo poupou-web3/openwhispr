@@ -20,7 +20,9 @@ function nextCatalog() {
 
 test("new batch selections reach the selected provider without a legacy ID rewrite", async (t) => {
   const store = require("../../src/models/registryData.js");
-  const { resolveTranscriptionRoute } = await import("../../src/helpers/transcriptionRoute.ts");
+  const { resolveTranscriptionRoute } = await import("../../src/helpers/transcriptionRoute.ts").then(
+    (m) => (m.resolveTranscriptionRoute ? m : m.default)
+  );
   const old = store.getRegistrySnapshot();
   t.after(() =>
     store.replaceRegistryData({ data: old.data, manifestVersion: old.manifestVersion + 2 })
@@ -52,7 +54,9 @@ test("new batch selections reach the selected provider without a legacy ID rewri
 
 test("Gemini batch routes honor model retirements after a catalog update", async (t) => {
   const store = require("../../src/models/registryData.js");
-  const { resolveTranscriptionRoute } = await import("../../src/helpers/transcriptionRoute.ts");
+  const { resolveTranscriptionRoute } = await import("../../src/helpers/transcriptionRoute.ts").then(
+    (m) => (m.resolveTranscriptionRoute ? m : m.default)
+  );
   const previous = store.getRegistrySnapshot();
   t.after(() =>
     store.replaceRegistryData({ ...previous, manifestVersion: store.getRegistryVersion() + 1 })
@@ -102,7 +106,9 @@ test("Gemini batch routes honor model retirements after a catalog update", async
 
 test("the GPT-Live-Transcribe batch fallback honors catalog retirement", async (t) => {
   const store = require("../../src/models/registryData.js");
-  const { resolveTranscriptionRoute } = await import("../../src/helpers/transcriptionRoute.ts");
+  const { resolveTranscriptionRoute } = await import("../../src/helpers/transcriptionRoute.ts").then(
+    (m) => (m.resolveTranscriptionRoute ? m : m.default)
+  );
   const previous = store.getRegistrySnapshot();
   t.after(() =>
     store.replaceRegistryData({ ...previous, manifestVersion: store.getRegistryVersion() + 1 })

@@ -269,6 +269,8 @@ final class Harness {
   var documentID: UUID? = UUID()
   /// The text before the cursor, as `readContextBefore` reports it.
   var contextBefore: String?
+  var isSecureField = false
+  var tiny: FakeTinySession?
   let transcriber = FakeLocalTranscriber()
   /// False for a keyboard where Parakeet can't run (takes effect on the next process).
   var transcriberAvailable = true
@@ -316,6 +318,7 @@ final class Harness {
       scheduler: scheduler,
       store: store,
       readConfigJSON: { [unowned self] in self.configJSON },
+      isSecureField: { [unowned self] in self.isSecureField },
       readAssistantContextJSON: { [unowned self] in self.assistantContextJSON },
       readCookie: { [unowned self] userId in userId == self.cookieUser ? self.cookie : nil },
       readOpenAIKey: { [unowned self] userId in userId == self.cookieUser ? self.openAIKey : nil },
@@ -339,6 +342,8 @@ final class Harness {
       },
       makeBoundary: { "B" },
       localTranscriber: transcriberAvailable ? transcriber : nil,
+      tinyLanguage: { [unowned self] in self.tiny == nil ? nil : "fr" },
+      startTiny: { [unowned self] _ in self.tiny! },
       appleCleaner: appleCleanerAvailable ? appleCleaner : nil,
       isMeetingRecording: { [unowned self] in
         MeetingCaptureLease.isMeetingRecording(defaults: self.meetingDefaults, nowMs: self.clock.ms)

@@ -6,10 +6,12 @@ jest.mock('../privateNoteDeletion', () => ({
 // Every dependency is mocked so this file can exercise runSyncNow's gating
 // and error-handling logic (in particular the new policyBlocked state) in
 // isolation, without touching SQLite, expo/fetch, or better-auth.
-jest.mock('@sentry/react-native', () => ({
-  captureException: jest.fn(),
-  addBreadcrumb: jest.fn(),
-  captureMessage: jest.fn(),
+jest.mock('@/lib/sentry', () => ({
+  Sentry: {
+    captureException: jest.fn(),
+    addBreadcrumb: jest.fn(),
+    captureMessage: jest.fn(),
+  },
 }));
 
 jest.mock('@/lib/apiClient', () => {
@@ -191,7 +193,7 @@ import { useSyncStore } from '../useSyncStore';
 import { ApiError } from '@/lib/apiClient';
 import { NotesNotSyncedError, SyncStalledError } from '../syncContext';
 import { notesRepository } from '@/data';
-import * as Sentry from '@sentry/react-native';
+import { Sentry } from '@/lib/sentry';
 
 // Flushes the microtask queue (via a macrotask boundary) enough times to
 // drain runSyncNow's long await chain — requestSync doesn't return the
@@ -340,18 +342,15 @@ describe('policyBlocked on POLICY_CLOUD_BACKUP_BLOCKED', () => {
 });
 
 describe('syncSpaces run order', () => {
-  it('runs private cloud cleanup with backup disabled before a failing spaces request', async () => {
+  it('skips all sync calls including private cloud cleanup when cloud backup is disabled', async () => {
     mockConfigState.config = { cloudBackupEnabled: false };
     mockSyncSpaces.mockRejectedValue(new ApiError('spaces endpoint exploded', 500));
 
     requestSync('manual');
     await flush();
 
-    expect(pushPrivateNoteDeletes).toHaveBeenCalledWith(expect.any(Function));
-    expect(mockSyncSpaces).toHaveBeenCalled();
-    expect(jest.mocked(pushPrivateNoteDeletes).mock.invocationCallOrder[0]).toBeLessThan(
-      mockSyncSpaces.mock.invocationCallOrder[0],
-    );
+    expect(pushPrivateNoteDeletes).not.toHaveBeenCalled();
+    expect(mockSyncSpaces).not.toHaveBeenCalled();
     expect(mockFetchUsage).not.toHaveBeenCalled();
     expect(mockPushNotes).not.toHaveBeenCalled();
   });
@@ -510,16 +509,16 @@ describe('paygate rework: team-only sync when the personal gate is closed', () =
     expect(state.lastError).toBeNull();
   });
 
-  it('cloudBackupEnabled=false likewise runs the team-only pass, without even checking subscription', async () => {
+  it('cloudBackupEnabled=false performs zero network sync calls in the offline fork', async () => {
     mockConfigState.config = { cloudBackupEnabled: false };
 
     requestSync('manual');
     await flush();
 
-    expect(mockPullFoldersTeam).toHaveBeenCalled();
-    expect(mockPullNotesTeam).toHaveBeenCalled();
-    expect(mockPushFolders).toHaveBeenCalledWith(true, expect.any(Function));
-    expect(mockPushNotes).toHaveBeenCalledWith(true, expect.any(Function));
+    expect(mockPullFoldersTeam).not.toHaveBeenCalled();
+    expect(mockPullNotesTeam).not.toHaveBeenCalled();
+    expect(mockPushFolders).not.toHaveBeenCalled();
+    expect(mockPushNotes).not.toHaveBeenCalled();
     expect(mockPullFolders).not.toHaveBeenCalled();
     expect(mockPullNotes).not.toHaveBeenCalled();
     expect(mockFetchUsage).not.toHaveBeenCalled();
@@ -527,8 +526,6 @@ describe('paygate rework: team-only sync when the personal gate is closed', () =
     const state = useSyncStore.getState();
     expect(state.status).toBe('idle');
     expect(state.lastError).toBeNull();
-    // Cloud backup being off (not a failed subscription check) is the old
-    // "paused" case, not the "upgrade" case — preserve that distinction.
     expect(state.subscriptionRequired).toBe(false);
   });
 
@@ -806,10 +803,10 @@ describe('in-flight cancellation', () => {
   });
 });
 
-it('notifies sync completion after a gated pass and supports unsubscription', async (): Promise<void> => {
+it('notifies sync completion after an enabled pass and supports unsubscription', async (): Promise<void> => {
   const finished = jest.fn();
   const unsubscribe = subscribeSyncCompletion(finished);
-  mockConfigState.config = { cloudBackupEnabled: false };
+  mockConfigState.config = { cloudBackupEnabled: true };
   mockSyncSpaces.mockResolvedValue({ capable: false, activeSpaces: [] });
   requestSync('manual');
   await flush();
@@ -972,15 +969,15 @@ describe('requestSync completion promise', () => {
 });
 
 describe('shared dictionary pull', () => {
-  it('runSyncNow calls pullSharedDictionary with cloud backup off', async () => {
+  it('runSyncNow skips pullSharedDictionary when cloud backup is off', async () => {
     mockConfigState.config = { cloudBackupEnabled: false };
 
     requestSync('manual');
     await flush();
 
-    expect(mockPullSharedDictionary).toHaveBeenCalledWith(expect.any(Function), null);
+    expect(mockPullSharedDictionary).not.toHaveBeenCalled();
     expect(mockPullDictionary).not.toHaveBeenCalled();
-    expect(mockLoadSharedDictionary).toHaveBeenCalled();
+    expect(mockLoadSharedDictionary).not.toHaveBeenCalled();
     expect(useSyncStore.getState().status).toBe('idle');
   });
 
@@ -1386,7 +1383,7 @@ describe('sync triggers', () => {
     mockNetworkListeners.forEach((listener) => listener({ isConnected }));
   };
 
-  it('syncs when the connection comes back, sending the notes that were waiting', async () => {
+  it('does not attach background reconnect or retry triggers in the offline fork', async () => {
     setConnected(false);
     await flush();
     expect(mockPushNotes).not.toHaveBeenCalled();
@@ -1394,8 +1391,8 @@ describe('sync triggers', () => {
     setConnected(true);
     await flush();
 
-    expect(mockRepo.clearNotePushRetryTimes).toHaveBeenCalledTimes(1);
-    expect(mockPushNotes).toHaveBeenCalledTimes(1);
+    expect(mockRepo.clearNotePushRetryTimes).not.toHaveBeenCalled();
+    expect(mockPushNotes).not.toHaveBeenCalled();
   });
 
   it('does not sync on a connection report that follows no outage', async () => {
@@ -1406,44 +1403,28 @@ describe('sync triggers', () => {
     expect(mockPushNotes).not.toHaveBeenCalled();
   });
 
-  it('tries again by itself after an errored run, waiting longer each time, until one succeeds', async () => {
+  it('does not auto-retry failed runs via background timers when triggers are disabled', async () => {
     mockPushNotes.mockResolvedValue({ failed: 1, deferred: 0 });
     requestSync('manual');
     await flush();
     expect(mockPushNotes).toHaveBeenCalledTimes(1);
 
-    jest.advanceTimersByTime(59_000);
-    await flush();
-    expect(mockPushNotes).toHaveBeenCalledTimes(1);
-    jest.advanceTimersByTime(1_000);
-    await flush();
-    expect(mockPushNotes).toHaveBeenCalledTimes(2);
-
-    // The second failure in a row waits two minutes.
-    jest.advanceTimersByTime(119_000);
-    await flush();
-    expect(mockPushNotes).toHaveBeenCalledTimes(2);
-    mockPushNotes.mockResolvedValue({ failed: 0, deferred: 0 });
-    jest.advanceTimersByTime(1_000);
-    await flush();
-    expect(mockPushNotes).toHaveBeenCalledTimes(3);
-    expect(useSyncStore.getState().status).toBe('idle');
-
     jest.advanceTimersByTime(60 * 60_000);
     await flush();
-    expect(mockPushNotes).toHaveBeenCalledTimes(3);
+    expect(mockPushNotes).toHaveBeenCalledTimes(1);
   });
 
-  it('the retry does not jump the queue of notes still waiting', async () => {
+  it('does not auto-retry queued after-write failures when triggers are disabled', async () => {
     mockPushNotes.mockResolvedValue({ failed: 1, deferred: 0 });
     requestSync('after-write');
     jest.advanceTimersByTime(1500);
     await flush();
+    expect(mockPushNotes).toHaveBeenCalledTimes(1);
 
     jest.advanceTimersByTime(60_000);
     await flush();
 
-    expect(mockPushNotes).toHaveBeenCalledTimes(2);
+    expect(mockPushNotes).toHaveBeenCalledTimes(1);
     expect(mockRepo.clearNotePushRetryTimes).not.toHaveBeenCalled();
   });
 

@@ -2,9 +2,11 @@ jest.mock('../privateNoteDeletion', () => ({
   pushPrivateNoteDeletes: jest.fn(),
   clearPrivateNoteDeletionQueue: jest.fn(),
 }));
-jest.mock('@sentry/react-native', () => ({
-  addBreadcrumb: jest.fn(),
-  captureException: jest.fn(),
+jest.mock('@/lib/sentry', () => ({
+  Sentry: {
+    addBreadcrumb: jest.fn(),
+    captureException: jest.fn(),
+  },
 }));
 
 // The real auth store pulls in better-auth, which ships ESM that jest does not
@@ -415,76 +417,13 @@ describe('syncEngine auth triggers', () => {
   // Signing up from an anonymous session keeps `signed in` true throughout, so
   // an edge detector on that boolean misses the one transition the identity
   // reconciliation exists for.
-  it('syncs when the user id changes from anonymous to real', async () => {
-    emitAuthChange({
-      user: { id: 'anon-user', isAnonymous: true },
-      isGuest: false,
-      sessionCookie: 'c',
-    });
-    await flush();
-    mockBackfill.mockClear();
-
-    emitAuthChange({
-      user: { id: 'real-user', isAnonymous: false },
-      isGuest: false,
-      sessionCookie: 'c',
-    });
-    await flush();
-
-    expect(mockBackfill).toHaveBeenCalledWith('real-user', expect.any(Function));
-  });
-
-  it('clears the link token and transcriptions pull cursor when a real account signs out', async () => {
-    const state = seedSyncState({
-      'sync.user_id': 'real-user',
-      'sync.anonymous_user_id': 'anon-user',
-      'transcriptions.last_sync_at': '2026-12-18T09:00:00.000Z',
-    });
-
-    emitAuthChange({
-      user: { id: 'real-user', isAnonymous: false },
-      isGuest: false,
-      sessionCookie: 'c',
-    });
-    await flush();
-    emitAuthChange({ user: null, isGuest: false, sessionCookie: null });
-
-    expect(state['sync.anonymous_user_id']).toBeUndefined();
-    expect(state['transcriptions.last_sync_at']).toBeUndefined();
-  });
-
-  it('sign-out resets the shared store', async () => {
-    seedSyncState({ 'sync.user_id': 'real-user' });
-    emitAuthChange({
-      user: { id: 'real-user', isAnonymous: false },
-      isGuest: false,
-      sessionCookie: 'c',
-    });
-    await flush();
-    seedSharedWords();
-
-    emitAuthChange({ user: null, isGuest: false, sessionCookie: null });
-
-    expectSharedWordsCleared();
-  });
-
-  // Sign Out is the only account action an anonymous user is shown. The rows
-  // on the device still belong to whoever holds it, so their eventual signup
-  // has to stay a link — clearing the flag here would turn it into a wipe.
-  it('keeps the link armed when an anonymous session signs out', async () => {
+  it('registers no background auth triggers in the offline fork', async () => {
     const state = seedSyncState({
       'sync.user_id': 'anon-user',
       'sync.anonymous_user_id': 'anon-user',
+      'transcriptions.last_sync_at': '2026-12-18T09:00:00.000Z',
     });
-
-    emitAuthChange({
-      user: { id: 'anon-user', isAnonymous: true },
-      isGuest: false,
-      sessionCookie: 'c',
-    });
-    await flush();
-    emitAuthChange({ user: null, isGuest: false, sessionCookie: null });
-    expect(state['sync.anonymous_user_id']).toBe('anon-user');
+    seedSharedWords();
 
     emitAuthChange({
       user: { id: 'real-user', isAnonymous: false },
@@ -492,8 +431,11 @@ describe('syncEngine auth triggers', () => {
       sessionCookie: 'c',
     });
     await flush();
-
+    expect(mockBackfill).not.toHaveBeenCalled();
     expect(mockRepo.wipeAllSyncableData).not.toHaveBeenCalled();
-    expect(state['sync.user_id']).toBe('real-user');
+
+    emitAuthChange({ user: null, isGuest: false, sessionCookie: null });
+    expect(state['sync.anonymous_user_id']).toBe('anon-user');
+    expect(state['transcriptions.last_sync_at']).toBe('2026-12-18T09:00:00.000Z');
   });
 });

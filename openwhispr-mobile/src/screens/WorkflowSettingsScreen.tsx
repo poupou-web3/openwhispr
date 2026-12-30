@@ -21,6 +21,7 @@ import { Toast } from '@/components/ui/Toast';
 import { useToast } from '@/hooks/useToast';
 import { confirmDestructive } from '@/lib/alerts';
 import { SettingsSwitch } from '@/components/ui/SettingsSwitch';
+import { TinyASRKeyboard } from '@/components/settings/TinyASRKeyboard';
 import { OnDeviceModelSection } from '@/components/settings/OnDeviceModelSection';
 import { OnDeviceCleanupModelSection } from '@/components/settings/OnDeviceCleanupModelSection';
 import { useConfigToggle } from '@/hooks/useConfigToggle';
@@ -849,6 +850,7 @@ function WorkflowSettings({ scope }: { scope: MobileInferenceScope }): React.JSX
               statuses={modeStatuses}
             />
             {modeNote ? <SectionFooter>{modeNote}</SectionFooter> : null}
+            {speechScope === 'dictation' ? <TinyASRKeyboard /> : null}
             {selection.mode === 'local' && speechScope ? (
               <OnDeviceModelSection
                 scope={speechScope}

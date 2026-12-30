@@ -111,12 +111,12 @@ describe('CreateAccountStep', () => {
     expect(screen.getByText('Continue with Google')).toBeTruthy();
   });
 
-  it('advances when the user skips, keeping the anonymous session', async () => {
+  it('converts an anonymous session to local guest mode and advances on skip', async () => {
     mockAuthState.user = { id: 'anon-user', isAnonymous: true };
     const { getByText } = await renderStep();
     fireEvent.press(getByText('Skip'));
+    await waitFor(() => expect(mockContinueAsGuest).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mockGoNext).toHaveBeenCalledTimes(1));
-    expect(mockContinueAsGuest).not.toHaveBeenCalled();
   });
 
   it('falls back to continueAsGuest and advances on first tap when skipping with no session in Cloud mode', async () => {

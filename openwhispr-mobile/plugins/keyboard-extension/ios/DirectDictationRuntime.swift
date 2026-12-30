@@ -13,6 +13,7 @@ protocol DirectDictationControlling: AnyObject {
   var readDocumentID: (() -> UUID?)? { get set }
   /// The text before the cursor: what tells a field iOS has renamed is still the same place.
   var readContextBefore: (() -> String?)? { get set }
+  var isSecureFieldProvider: (() -> Bool)? { get set }
   /// A take waits to be inserted: finished text that was not typed, or an uploaded take not yet sent.
   var hasHeldDictation: Bool { get }
   var onHeldChange: (() -> Void)? { get set }
@@ -191,6 +192,16 @@ final class DirectDictationRuntime {
       makeJobId: { "\(Int64(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)" },
       makeBoundary: { "OpenWhispr-\(UUID().uuidString)" },
       localTranscriber: localTranscriber,
+      tinyLanguage: { defaults?.string(forKey: "tinyASRKeyboardLanguage") },
+      isSecureField: { [weak self] in self?.isSecureFieldProvider?() ?? false },
+      startTiny: { language in
+        #if canImport(CTinyASR)
+        guard let container else { throw TinySpeechError.unavailable }
+        return try KeyboardTinyASR(container: container, language: language, defaults: defaults)
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
+      },
       appleCleaner: appleCleaner,
       isMeetingRecording: {
         MeetingCaptureLease.isMeetingRecording(defaults: defaults, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
@@ -357,6 +368,24 @@ extension DirectDictationRuntime: DirectDictationControlling {
     #if canImport(FluidAudio)
     parakeet.releaseWhenIdle()
     #endif
+    #if canImport(CTinyASR)
+    KeyboardTinyASR.releaseCachedModelsWhenIdle()
+    #endif
+  }
+
+  var isSecureFieldProvider: (() -> Bool)?
+
+  var onTinyUncertain: ((DirectTinyResult) -> Void)? {
+    get { dictation.onTinyUncertain }
+    set { dictation.onTinyUncertain = newValue }
+  }
+
+  func retryRetainedTiny(language: String, completion: @escaping (Result<DirectTinyResult, Error>) -> Void) {
+    dictation.retryRetainedTiny(language: language, completion: completion)
+  }
+
+  func discardRetainedTiny() {
+    dictation.discardRetainedTiny()
   }
 
   func start() { dictation.start() }

@@ -1,3 +1,4 @@
+import { TinyASRPicker } from "./settings/TinyASRPicker";
 import CreatorLinkField from "./CreatorLinkField";
 import { EnterpriseAudioSettings } from "./settings/EnterpriseAudioSettings";
 import { useRegistryVersion } from "../hooks/useRegistryVersion";
@@ -522,6 +523,7 @@ function TranscriptionSection({
             <FourierPilotOption key={accountId} account={accountId} />
           )}
           {effectiveTranscriptionMode === "providers" && renderTranscriptionPicker("cloud")}
+          {effectiveTranscriptionMode === "local" && <TinyASRPicker />}
           {effectiveTranscriptionMode === "local" &&
             renderTranscriptionPicker(
               "local",
