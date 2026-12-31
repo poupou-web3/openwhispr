@@ -2167,16 +2167,52 @@ class AudioManager {
     this._startInProgress = true;
     try {
       // The helper snapshots the destination while the already-started mic buffers pre-roll.
+      let startError = null;
       const started = api
         .tinyASRStart(id, language, {
           usePersonalVocabulary: this.tinyUsePersonalVocab(),
           retainForRetry: true,
         })
-        .catch(() => false);
+        .catch((err) => {
+          startError = err?.message || "Unable to start TinyASR";
+          return false;
+        });
       take.prepared = await this.preparedMicCapture.take();
-      if (!(await started) || !take.prepared?.pcmTap || this._tiny !== take || !sameOwner() ||
-          this._disposed || Date.now() - take.prepared.startedAt > PRE_ROLL_MAX_AGE_MS) {
-        throw new Error("Unable to start TinyASR");
+      const trackLive = take.prepared?.stream
+        ?.getAudioTracks?.()
+        .some((track) => track.readyState === "live");
+      const stalePreRoll =
+        !take.prepared || Date.now() - take.prepared.startedAt > PRE_ROLL_MAX_AGE_MS;
+      if (!take.prepared || !trackLive) {
+        this._disposePrepared(take.prepared);
+        take.prepared = null;
+        const freshTap = new PcmTap(this.getWorkletBlobUrl());
+        try {
+          const constraints = await this.getAudioConstraints();
+          const stream = await this._acquireCaptureStream(constraints);
+          freshTap.attach(stream);
+          take.prepared = {
+            stream,
+            constraints,
+            recorder: null,
+            chunks: [],
+            pcmTap: freshTap,
+            startedAt: Date.now(),
+          };
+        } catch (err) {
+          freshTap.close();
+          throw err;
+        }
+      } else if (stalePreRoll || !take.prepared.pcmTap) {
+        discardPreRoll(take.prepared);
+        const freshTap = new PcmTap(this.getWorkletBlobUrl());
+        freshTap.attach(take.prepared.stream);
+        take.prepared.pcmTap = freshTap;
+        take.prepared.startedAt = Date.now();
+      }
+      const startedOk = await started;
+      if (!startedOk || !take.prepared?.pcmTap || this._tiny !== take || !sameOwner() || this._disposed) {
+        throw new Error(startError || "Unable to start TinyASR");
       }
       const { stream, pcmTap } = take.prepared;
       pcmTap.streamTo((bytes) => api.tinyASRChunk(id, bytes));
@@ -2185,14 +2221,21 @@ class AudioManager {
       }, 239000);
       take.track = stream.getAudioTracks()[0];
       take.track.onended = () => {
-        if (this._tiny === take) this._cancelTiny(true);
+        if (this._tiny === take) {
+          this._cancelTiny(true, {
+            reason: "mic_disconnected",
+            detail: "Microphone stream ended while recording.",
+          });
+        }
       };
       this.isRecording = true;
       this.onStateChange?.({ isRecording: true, isProcessing: false, micCaptureStatus: "active" });
       return true;
-    } catch {
-      if (this._tiny === take) this._cancelTiny(true);
-      else {
+    } catch (error) {
+      logger.warn("TinyASR start failed", { error: error?.message }, "audio");
+      if (this._tiny === take) {
+        this._cancelTiny(true, { reason: "start_failed", detail: error?.message });
+      } else {
         this._disposePrepared(take.prepared);
         void api.tinyASREnd(id, false).catch(() => {});
       }
@@ -2209,14 +2252,21 @@ class AudioManager {
     take.prepared = null;
   }
 
-  _cancelTiny(report = false) {
+  _cancelTiny(report = false, info = null) {
     const take = this._tiny;
+    if (!take) return false;
     this._tiny = null;
     this._releaseTinyMic(take);
     void window.electronAPI.tinyASREnd(take.id, false).catch(() => {});
     this.isRecording = this.isProcessing = false;
     this.onStateChange?.({ isRecording: false, isProcessing: false, micCaptureStatus: "inactive" });
-    if (report) this.onError?.({ code: "TINY_ASR" });
+    if (report) {
+      this.onError?.({
+        code: "TINY_ASR",
+        ...(info?.reason ? { reason: info.reason } : {}),
+        ...(info?.detail ? { detail: info.detail } : {}),
+      });
+    }
     return true;
   }
 
@@ -2225,17 +2275,33 @@ class AudioManager {
     this.isProcessing = true;
     this.onStateChange?.({ isRecording: false, isProcessing: true, micCaptureStatus: "inactive" });
     try {
-      const covered = await take.prepared.pcmTap.stop();
+      const tapResult = await take.prepared.pcmTap.stop();
       if (this._tiny !== take) return;
       this._releaseTinyMic(take);
-      if (!covered || !take.sameOwner()) return this._cancelTiny(true);
+      if (!take.sameOwner()) return this._cancelTiny(false);
+      if (tapResult === "empty") {
+        this._cancelTiny(false);
+        this.onNoAudio?.();
+        return;
+      }
+      if (!tapResult) {
+        logger.warn("TinyASR PCM capture dropped or timed out flushing", {}, "audio");
+        return this._cancelTiny(true, {
+          reason: "capture_dropped",
+          detail: "Microphone audio capture stopped before finishing.",
+        });
+      }
       const result = await window.electronAPI.tinyASREnd(take.id, true);
       if (this._tiny !== take) return;
       this._tiny = null;
       this.isProcessing = false;
       this.onStateChange?.({ isRecording: false, isProcessing: false, micCaptureStatus: "inactive" });
       if (!result?.inserted && take.sameOwner()) {
-        if (!result?.text && result?.reason === "empty") {
+        if (
+          result &&
+          !result.text &&
+          (result.reason === "empty" || result.reason === "no_target" || !result.reason)
+        ) {
           this.onNoAudio?.();
           return;
         }
@@ -2243,7 +2309,8 @@ class AudioManager {
           code: "TINY_ASR",
           sessionId: take.id,
           transcript: result?.text,
-          reason: result?.reason,
+          reason: result?.reason || (!result ? "session_cancelled" : undefined),
+          detail: result?.error,
           detectedLanguage: result?.detectedLanguage,
           confidence: result?.confidence,
           uncertain: result?.uncertain === true,
@@ -2252,8 +2319,11 @@ class AudioManager {
           inserted: false,
         });
       }
-    } catch {
-      if (this._tiny === take) this._cancelTiny(true);
+    } catch (error) {
+      logger.warn("TinyASR finish failed", { error: error?.message }, "audio");
+      if (this._tiny === take) {
+        this._cancelTiny(true, { reason: "finish_failed", detail: error?.message });
+      }
     }
   }
 

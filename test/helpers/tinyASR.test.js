@@ -412,3 +412,107 @@ test("transcribeAudioBuffer extracts 16kHz mono WAV PCM without odd-byte marker"
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("startSession authorizes policy without memoryOnly so offline cold starts adopt held verdicts", async () => {
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: false, loadMs: 2 };
+    if (msg.cmd === "cancel") return { ok: true };
+    return { ok: true };
+  });
+  const calls = [];
+  const policy = {
+    authorize: async (scope, modelId, options) => {
+      calls.push({ scope, modelId, options });
+      return { signal: new AbortController().signal };
+    },
+    assertCurrent: () => {},
+    release: () => {},
+  };
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("policy-1", "fr", {}, { policy });
+  assert.deepEqual(calls, [{ scope: "transcription", modelId: "tinyasr", options: undefined }]);
+  await manager.finishSession("policy-1", false);
+  manager.dispose();
+});
+
+test("pushChunk failure records cancellation reason for finishSession", async () => {
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "cancel") return { ok: true };
+    return { ok: true };
+  });
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("bad-chunk", "fr");
+  // Odd byte length triggers invalid_audio cancellation.
+  assert.equal(manager.pushChunk("bad-chunk", new ArrayBuffer(3)), false);
+  const res = await manager.finishSession("bad-chunk", true);
+  assert.deepEqual(res, {
+    text: "",
+    inserted: false,
+    reason: "invalid_audio",
+    candidates: [],
+  });
+  assert.equal(await manager.finishSession("bad-chunk", true), null);
+  manager.dispose();
+});
+
+test("_maybeFallbackPaste maps accessibility errors to accessibility_denied while keeping transcript", async () => {
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "finish") {
+      return {
+        ok: true,
+        text: "Bonjour tout le monde.",
+        inserted: false,
+        fallbackAllowed: true,
+        reason: "ax_unsupported",
+        detectedLanguage: "fr",
+        uncertain: false,
+        canRetry: false,
+        candidates: ["fr"],
+      };
+    }
+    if (msg.cmd === "discard") return { ok: true };
+    return { ok: true };
+  });
+  const clipboardManager = {
+    pasteText: async () => {
+      throw Object.assign(new Error("Accessibility required"), {
+        code: "ACCESSIBILITY_PERMISSION_REQUIRED",
+      });
+    },
+  };
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    clipboardManager,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("ax-throw", "fr");
+  const res1 = await manager.finishSession("ax-throw", true);
+  assert.equal(res1.inserted, false);
+  assert.equal(res1.text, "Bonjour tout le monde.");
+  assert.equal(res1.reason, "accessibility_denied");
+
+  clipboardManager.pasteText = async () => ({ pasted: false, reason: "accessibility-missing" });
+  await manager.startSession("ax-missing", "fr");
+  const res2 = await manager.finishSession("ax-missing", true);
+  assert.equal(res2.inserted, false);
+  assert.equal(res2.text, "Bonjour tout le monde.");
+  assert.equal(res2.reason, "accessibility_denied");
+  manager.dispose();
+});

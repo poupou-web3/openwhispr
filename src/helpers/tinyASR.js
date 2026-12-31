@@ -216,6 +216,7 @@ class TinyASRManager {
     this.modifying = false;
     this.disposed = false;
     this.activeBytes = 0;
+    this.lastCancelled = null;
   }
 
   _clearIdleTimer() {
@@ -331,7 +332,7 @@ class TinyASRManager {
 
   _sendChunk(sessionId, buffer) {
     if (!this.child || this.child.killed) throw new Error("TinyASR helper not running");
-    if (this.child.stdin.writableLength > 1024 * 1024) {
+    if (this.child.stdin.writableLength > 4 * 1024 * 1024) {
       throw new Error("TinyASR input backpressure exceeded");
     }
     this.child.stdin.write(
@@ -530,9 +531,7 @@ class TinyASRManager {
       throw new Error("TinyASR unavailable");
     }
     this._clearIdleTimer();
-    const lease = policy
-      ? await policy.authorize("transcription", "tinyasr", { memoryOnly: true })
-      : null;
+    const lease = policy ? await policy.authorize("transcription", "tinyasr") : null;
     const onAbort = () => this.cancelSession(sessionId);
     const onDestroy = () => this.cancelSession(sessionId);
     const cleanup = () => {
@@ -556,6 +555,7 @@ class TinyASRManager {
       };
       this.activeBytes = 0;
       this.retainedSessionId = null;
+      this.lastCancelled = null;
       sender?.once?.("destroyed", onDestroy);
       lease?.signal?.addEventListener("abort", onAbort, { once: true });
       await this._send(
@@ -587,12 +587,12 @@ class TinyASRManager {
       bytes.byteLength % 2 !== 0 ||
       bytes.byteLength > MAX_CHUNK_BYTES
     ) {
-      this.cancelSession(sessionId);
+      this.cancelSession(sessionId, "invalid_audio");
       return false;
     }
     this.activeBytes += bytes.byteLength;
     if (this.activeBytes > MAX_SECONDS * 16_000 * 2) {
-      this.cancelSession(sessionId);
+      this.cancelSession(sessionId, "max_duration");
       return false;
     }
     const buf =
@@ -603,7 +603,7 @@ class TinyASRManager {
       this._sendChunk(sessionId, buf);
       return true;
     } catch {
-      this.cancelSession(sessionId);
+      this.cancelSession(sessionId, "audio_backpressure");
       return false;
     }
   }
@@ -641,19 +641,34 @@ class TinyASRManager {
       return {
         ...result,
         inserted: false,
-        reason: pasteResult?.reason || "paste_failed",
+        reason:
+          pasteResult?.reason === "accessibility-missing"
+            ? "accessibility_denied"
+            : pasteResult?.reason || "paste_failed",
       };
     } catch (error) {
       return {
         ...result,
         inserted: false,
-        reason: error?.code === "PASTE_TARGET_CHANGED" ? "target_changed" : "paste_failed",
+        reason:
+          error?.code === "PASTE_TARGET_CHANGED"
+            ? "target_changed"
+            : error?.code === "ACCESSIBILITY_PERMISSION_REQUIRED"
+              ? "accessibility_denied"
+              : "paste_failed",
       };
     }
   }
 
   async finishSession(sessionId, commit, { policy } = {}) {
-    if (!this.current || this.current.id !== sessionId) return null;
+    if (!this.current || this.current.id !== sessionId) {
+      if (commit === true && this.lastCancelled?.id === sessionId) {
+        const reason = this.lastCancelled.reason;
+        this.lastCancelled = null;
+        return { text: "", inserted: false, reason, candidates: [] };
+      }
+      return null;
+    }
     const active = this.current;
     this.current = null;
     try {
@@ -735,10 +750,11 @@ class TinyASRManager {
     return true;
   }
 
-  cancelSession(sessionId) {
+  cancelSession(sessionId, reason = null) {
     if (this.current && this.current.id === sessionId) {
       const active = this.current;
       this.current = null;
+      if (reason) this.lastCancelled = { id: sessionId, reason };
       if (this.child) {
         this._send({ cmd: "cancel", sessionId }, 3000).catch(() => {});
       }

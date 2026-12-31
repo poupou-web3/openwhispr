@@ -1100,6 +1100,16 @@ export const useAudioRecording = (toast, options = {}) => {
         setIsStopping(false);
         if (error?.code === "TINY_ASR") {
           if (error.inserted === true) return;
+          if (error.reason === "accessibility_denied" && error.transcript) {
+            showDictationError({
+              title: "TinyASR held your transcript",
+              description:
+                "Accessibility permission is required to insert directly into this app.",
+              transcript: error.transcript,
+              code: "ACCESSIBILITY_PERMISSION_REQUIRED",
+            });
+            return;
+          }
           const packOf = (lang) => (lang === "fr" ? "fr-de" : "en-es-it-pt");
           const currentPack = error.detectedLanguage ? packOf(error.detectedLanguage) : null;
           const seenPacks = new Set(currentPack ? [currentPack] : []);
@@ -1111,12 +1121,19 @@ export const useAudioRecording = (toast, options = {}) => {
             return true;
           });
           const detected = error.detectedLanguage ? ` (${error.detectedLanguage.toUpperCase()})` : "";
+          const detail = typeof error.detail === "string" ? error.detail.trim() : "";
           const description =
             error.reason === "secure_field"
               ? "Dictation is blocked in secure password fields."
               : error.transcript
                 ? `The original selection changed or direct insertion was unavailable${detected}.`
-                : "Check the microphone and the installed language pack.";
+                : error.reason === "max_duration"
+                  ? "Recording exceeded the 4-minute TinyASR limit."
+                  : error.reason === "mic_disconnected"
+                    ? "The microphone disconnected while recording."
+                    : error.reason === "capture_dropped"
+                      ? "Microphone audio capture was interrupted. Please try again."
+                      : detail || "Check the microphone and the installed language pack.";
           const retryLang =
             error.canRetry && error.sessionId && overrideChoices.length > 0
               ? overrideChoices[0]

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
@@ -7,7 +8,7 @@ import Foundation
 private struct Destination {
   let pid: pid_t
   let windowTitle: String?
-  let field: AXUIElement
+  let field: AXUIElement?
   let range: CFRange?
   let length: Int?
   let isSecure: Bool
@@ -26,37 +27,59 @@ private struct Destination {
     return nil
   }
 
+  private static func readFocusedWindowTitle(pid: pid_t) -> String? {
+    let app = AXUIElementCreateApplication(pid)
+    if let win = read(app, kAXFocusedWindowAttribute), CFGetTypeID(win) == AXUIElementGetTypeID() {
+      return read(win as! AXUIElement, kAXTitleAttribute) as? String
+    }
+    return nil
+  }
+
   static func current() -> Destination? {
     if IsSecureEventInputEnabled() { return nil }
-    guard AXIsProcessTrusted(),
-      let target = read(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+    guard AXIsProcessTrusted() else { return nil }
+    if let target = read(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
       CFGetTypeID(target) == AXUIElementGetTypeID()
-    else { return nil }
-    let field = target as! AXUIElement
-    var pid: pid_t = 0
-    guard AXUIElementGetPid(field, &pid) == .success, pid > 0 else { return nil }
-    let subrole = read(field, kAXSubroleAttribute) as? String
-    let isSecure = subrole == kAXSecureTextFieldSubrole
-    let length = read(field, kAXNumberOfCharactersAttribute) as? Int
-    var range: CFRange?
-    if let value = read(field, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
-      var parsed = CFRange()
-      if AXValueGetValue(value as! AXValue, .cfRange, &parsed) {
-        range = parsed
+    {
+      let field = target as! AXUIElement
+      var pid: pid_t = 0
+      guard AXUIElementGetPid(field, &pid) == .success, pid > 0 else { return nil }
+      let subrole = read(field, kAXSubroleAttribute) as? String
+      let isSecure = subrole == kAXSecureTextFieldSubrole
+      let length = read(field, kAXNumberOfCharactersAttribute) as? Int
+      var range: CFRange?
+      if let value = read(field, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
+        var parsed = CFRange()
+        if AXValueGetValue(value as! AXValue, .cfRange, &parsed) {
+          range = parsed
+        }
       }
+      var settable = DarwinBoolean(false)
+      let axWritable = !isSecure &&
+        AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success &&
+        settable.boolValue
+      return Destination(
+        pid: pid,
+        windowTitle: readWindowTitle(for: field),
+        field: field,
+        range: range,
+        length: length,
+        isSecure: isSecure,
+        axWritable: axWritable
+      )
     }
-    var settable = DarwinBoolean(false)
-    let axWritable = !isSecure &&
-      AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success &&
-      settable.boolValue
+    if Self.isFocusedFieldSecure() { return nil }
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else {
+      return nil
+    }
     return Destination(
       pid: pid,
-      windowTitle: readWindowTitle(for: field),
-      field: field,
-      range: range,
-      length: length,
-      isSecure: isSecure,
-      axWritable: axWritable
+      windowTitle: readFocusedWindowTitle(pid: pid),
+      field: nil,
+      range: nil,
+      length: nil,
+      isSecure: false,
+      axWritable: false
     )
   }
 
@@ -71,23 +94,35 @@ private struct Destination {
   }
 
   func validateNow() -> (ok: Bool, reason: String?) {
-    if isSecure || IsSecureEventInputEnabled() { return (false, "secure_field") }
+    if isSecure || IsSecureEventInputEnabled() || Self.isFocusedFieldSecure() {
+      return (false, "secure_field")
+    }
     guard AXIsProcessTrusted() else { return (false, "accessibility_denied") }
-    guard let now = Self.current() else {
-      return (false, Self.isFocusedFieldSecure() ? "secure_field" : "target_changed")
+    if let field {
+      guard let now = Self.current() else {
+        return (false, Self.isFocusedFieldSecure() ? "secure_field" : "target_changed")
+      }
+      if now.isSecure { return (false, "secure_field") }
+      guard now.pid == pid, now.windowTitle == windowTitle, let nowField = now.field,
+        CFEqual(field, nowField)
+      else {
+        return (false, "target_changed")
+      }
+      if let expectedLength = length, now.length != expectedLength {
+        return (false, "target_changed")
+      }
+      if let expectedRange = range {
+        guard let currentRange = now.range,
+          currentRange.location == expectedRange.location,
+          currentRange.length == expectedRange.length
+        else { return (false, "target_changed") }
+      }
+      return (true, nil)
     }
-    if now.isSecure { return (false, "secure_field") }
-    if now.pid != pid || now.windowTitle != windowTitle || !CFEqual(field, now.field) {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      Self.readFocusedWindowTitle(pid: pid) == windowTitle
+    else {
       return (false, "target_changed")
-    }
-    if let expectedLength = length, now.length != expectedLength {
-      return (false, "target_changed")
-    }
-    if let expectedRange = range {
-      guard let currentRange = now.range,
-        currentRange.location == expectedRange.location,
-        currentRange.length == expectedRange.length
-      else { return (false, "target_changed") }
     }
     return (true, nil)
   }
@@ -96,7 +131,7 @@ private struct Destination {
     guard !text.isEmpty else { return (false, nil, false, "empty") }
     let check = validateNow()
     guard check.ok else { return (false, nil, false, check.reason) }
-    if axWritable && range != nil && length != nil {
+    if let field, axWritable, range != nil, length != nil {
       if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
         return (true, "ax", false, nil)
       }
@@ -159,7 +194,11 @@ struct Helper {
     if let confidence = result.confidence { payload["confidence"] = confidence }
     if let firstPartialMs = result.firstPartialMs { payload["firstPartialMs"] = firstPartialMs }
     if shouldDeliver {
-      if let destination {
+      if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        payload["inserted"] = false
+        payload["fallbackAllowed"] = false
+        payload["reason"] = "empty"
+      } else if let destination {
         let outcome = destination.deliver(result.text)
         payload["inserted"] = outcome.inserted
         payload["fallbackAllowed"] = outcome.fallbackAllowed
@@ -169,7 +208,9 @@ struct Helper {
       } else {
         payload["inserted"] = false
         payload["fallbackAllowed"] = false
-        payload["reason"] = Destination.isFocusedFieldSecure() ? "secure_field" : "no_target"
+        payload["reason"] = Destination.isFocusedFieldSecure()
+          ? "secure_field"
+          : (!AXIsProcessTrusted() ? "accessibility_denied" : "no_target")
       }
     } else {
       payload["inserted"] = false
