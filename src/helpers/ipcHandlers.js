@@ -1784,6 +1784,83 @@ class IPCHandlers {
 
   // Shared by the upload IPC handler and the CLI bridge. `filePath` must
   // already have passed resolveAllowedAudioPath (or approveAudioPath).
+  async _transcribeLocalWhisperOrFallback(
+    audioBuffer,
+    whisperOptions = {},
+    dictionaryTiers = null,
+    dictOptions = undefined
+  ) {
+    const requestedModel = whisperOptions.model || "base";
+    const modelPath = this.whisperManager?.getModelPath?.(requestedModel);
+    if (modelPath && fs.existsSync(modelPath)) {
+      return dictionaryTiers
+        ? transcribeWithDictionary(
+            this.whisperManager,
+            audioBuffer,
+            whisperOptions,
+            dictionaryTiers,
+            dictOptions
+          )
+        : this.whisperManager.transcribeLocalWhisper(audioBuffer, whisperOptions);
+    }
+
+    // 1. Prefer Telegram TinyASR when a pack is installed.
+    if (this.tinyASRManager?.getInstalledLanguageHint?.(whisperOptions.language)) {
+      return this.tinyASRManager.transcribeAudioBuffer(audioBuffer, {
+        language: whisperOptions.language,
+        ffmpegPath: this.whisperManager?.serverManager?.getFFmpegPath?.(),
+        signal: whisperOptions.signal,
+      });
+    }
+
+    // 2. Prefer downloaded Cohere Nano / Ribbon 1 / Parakeet models.
+    if (typeof this.parakeetManager?.listParakeetModels === "function") {
+      try {
+        const inv = await this.parakeetManager.listParakeetModels();
+        const downloaded = (inv?.models ?? []).filter((m) => m?.downloaded).map((m) => m.model);
+        const chosen =
+          ["cohere-transcribe-2.0-nano", "openwhispr-ribbon-1"].find((id) =>
+            downloaded.includes(id)
+          ) ?? downloaded[0];
+        if (chosen) {
+          return this.parakeetManager.transcribeLocalParakeet(audioBuffer, {
+            model: chosen,
+            language: whisperOptions.language,
+            signal: whisperOptions.signal,
+          });
+        }
+      } catch (err) {
+        debugLogger.warn("Parakeet fallback inventory check failed", { error: err?.message });
+      }
+    }
+
+    // 3. Fall back to any other downloaded Whisper model.
+    if (typeof this.whisperManager?.listWhisperModels === "function") {
+      try {
+        const inv = await this.whisperManager.listWhisperModels();
+        const fallbackWhisper = (inv?.models ?? []).find((m) => m?.downloaded)?.model;
+        if (fallbackWhisper) {
+          const nextOpts = { ...whisperOptions, model: fallbackWhisper };
+          return dictionaryTiers
+            ? transcribeWithDictionary(
+                this.whisperManager,
+                audioBuffer,
+                nextOpts,
+                dictionaryTiers,
+                dictOptions
+              )
+            : this.whisperManager.transcribeLocalWhisper(audioBuffer, nextOpts);
+        }
+      } catch (err) {
+        debugLogger.warn("Whisper fallback inventory check failed", { error: err?.message });
+      }
+    }
+
+    throw new Error(
+      "No local speech model downloaded. Please download Telegram TinyASR or another local model in Settings → Speech-to-Text."
+    );
+  }
+
   async transcribeLocalFile(filePath, options = {}) {
     void this.refreshEffectivePolicy();
     if (
@@ -1812,8 +1889,7 @@ class IPCHandlers {
             ...options,
             signal,
           })
-        : await transcribeWithDictionary(
-            this.whisperManager,
+        : await this._transcribeLocalWhisperOrFallback(
             audioBuffer,
             { ...options, ...this._resolveWhisperVadOptions("noteRecording"), signal },
             this._getDictionaryTiers()
@@ -6651,7 +6727,7 @@ class IPCHandlers {
         const vadOptions = skipVad
           ? { vadEnabled: false }
           : this._resolveWhisperVadOptions("dictation");
-        const result = await this.whisperManager.transcribeLocalWhisper(audioBlob, {
+        const result = await this._transcribeLocalWhisperOrFallback(audioBlob, {
           ...requestOptions,
           ...vadOptions,
           signal: this._productRequestContext.getStore().signal,
@@ -7234,7 +7310,7 @@ class IPCHandlers {
       return this.parakeetManager.checkModelStatus(modelName);
     });
 
-    require("./tinyASR").registerTinyASR({
+    this.tinyASRManager = require("./tinyASR").registerTinyASR({
       app,
       ipcMain,
       windows: this.windowManager,
@@ -12299,10 +12375,12 @@ class IPCHandlers {
               language,
               signal,
             });
-          } else if (this.whisperManager?.serverManager?.isAvailable?.()) {
+          } else if (
+            this.whisperManager?.serverManager?.isAvailable?.() ||
+            this.tinyASRManager?.getInstalledLanguageHint?.(language)
+          ) {
             const vadOptions = this._resolveWhisperVadOptions("noteRecording");
-            result = await transcribeWithDictionary(
-              this.whisperManager,
+            result = await this._transcribeLocalWhisperOrFallback(
               buffer,
               { model: settings.whisperModel, language, ...vadOptions, signal },
               this._getDictionaryTiers()
@@ -15926,15 +16004,14 @@ class IPCHandlers {
             attendeeNames.length > 0
               ? [personal, attendeeNames, space, workspace]
               : [personal, space, workspace];
-          return transcribeWithDictionary(
-            this.whisperManager,
+          return this._transcribeLocalWhisperOrFallback(
             wav,
             whisperOptions,
             dictionaryTiers,
             { onEcho: "discard" }
           );
         }
-        return this.whisperManager.transcribeLocalWhisper(wav, whisperOptions);
+        return this._transcribeLocalWhisperOrFallback(wav, whisperOptions);
       };
 
       try {

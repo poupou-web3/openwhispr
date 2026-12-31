@@ -481,7 +481,7 @@ final class TinyASRSpeech {
 final class TinyASRSessionController {
   static let autoDetectMinBytes = 48_000 // 1.5 s @ 16 kHz mono PCM16
   static let maxPCMBytes = 240 * 16_000 * 2 // 240 s cap
-  static let uncertaintyThreshold: Float = 0.65
+  static let uncertaintyThreshold: Float = 0.45
 
   let requestedLanguage: String
   private let store: TinyASRModels
@@ -510,9 +510,19 @@ final class TinyASRSessionController {
     retainForRetry: Bool = false
   ) throws {
     let installed = store.installedLanguages()
+    let distinctPacks = Set(installed.compactMap { try? TinyASRModels.pack($0) })
+    let effectiveLanguage: String
     if language == "auto" {
-      guard store.present(.vad), store.present(.lid), !installed.isEmpty else {
+      guard store.present(.vad), !installed.isEmpty else {
         throw TinySpeechError.missingPack
+      }
+      if distinctPacks.count == 1 {
+        effectiveLanguage = installed.contains("en") ? "en" : installed[0]
+      } else {
+        guard store.present(.lid) else {
+          throw TinySpeechError.missingPack
+        }
+        effectiveLanguage = "auto"
       }
       self.candidates = installed
     } else {
@@ -520,18 +530,19 @@ final class TinyASRSessionController {
       guard store.present(.vad), store.present(pack) else {
         throw TinySpeechError.missingPack
       }
+      effectiveLanguage = language
       self.candidates = installed
     }
     self.store = store
-    self.requestedLanguage = language
+    self.requestedLanguage = effectiveLanguage
     self.cache = cache
     self.vocabulary = vocabulary
     self.retainForRetry = retainForRetry
 
-    if language != "auto" {
-      let speech = try TinyASRSpeech(store: store, language: language, cache: cache, vocabulary: vocabulary)
+    if effectiveLanguage != "auto" {
+      let speech = try TinyASRSpeech(store: store, language: effectiveLanguage, cache: cache, vocabulary: vocabulary)
       self.activeSpeech = speech
-      self.detectedLanguage = language
+      self.detectedLanguage = effectiveLanguage
       self.warm = speech.warm
     } else {
       // Ensure LID is warm before audio arrives.
@@ -603,7 +614,7 @@ final class TinyASRSessionController {
     activeSpeech = nil
     let raw = try speech.finish()
     let confidence = detectedConfidence
-    let uncertain = confidence.map { $0 < Self.uncertaintyThreshold } ?? false
+    let uncertain = raw.text.isEmpty || (confidence.map { $0 < Self.uncertaintyThreshold } ?? false)
     return TinyASRResult(
       text: raw.text,
       language: detectedLanguage ?? raw.language,

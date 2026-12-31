@@ -2234,7 +2234,11 @@ class AudioManager {
       this._tiny = null;
       this.isProcessing = false;
       this.onStateChange?.({ isRecording: false, isProcessing: false, micCaptureStatus: "inactive" });
-      if ((!result?.inserted || result?.uncertain) && take.sameOwner()) {
+      if (!result?.inserted && take.sameOwner()) {
+        if (!result?.text && result?.reason === "empty") {
+          this.onNoAudio?.();
+          return;
+        }
         this.onError?.({
           code: "TINY_ASR",
           sessionId: take.id,
@@ -2245,7 +2249,7 @@ class AudioManager {
           uncertain: result?.uncertain === true,
           canRetry: result?.canRetry === true,
           candidates: result?.candidates || [],
-          inserted: result?.inserted === true,
+          inserted: false,
         });
       }
     } catch {

@@ -3,7 +3,10 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 
-const { TinyASRManager, sanitizeVocabulary } = require("../../src/helpers/tinyASR");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { TinyASRManager, sanitizeVocabulary, extractPcm16FromWav } = require("../../src/helpers/tinyASR");
 
 function createFakeSpawn(handler) {
   const spawns = [];
@@ -274,4 +277,138 @@ test("cancel, invalid chunk, secure field, and sleep reset never insert", async 
   await manager.startSession("c4", "fr");
   assert.equal(spawns.length, 2);
   manager.dispose();
+});
+
+test("finishSession discards buffer when inserted even if uncertain", async () => {
+  const { spawnProcess, spawns } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "finish") {
+      return {
+        ok: true,
+        text: "Hello there.",
+        inserted: true,
+        method: "ax",
+        detectedLanguage: "en",
+        confidence: 0.4,
+        uncertain: true,
+        canRetry: true,
+        candidates: ["fr", "en", "es"],
+      };
+    }
+    if (msg.cmd === "discard") return { ok: true };
+    return { ok: true };
+  });
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    idleUnloadMs: 0,
+  });
+  await manager.startSession("ins1", "auto");
+  const res = await manager.finishSession("ins1", true);
+  assert.equal(res.inserted, true);
+  assert.equal(res.canRetry, false);
+  assert.equal(manager.retainedSessionId, null);
+  assert.ok(spawns[0].commands.some((c) => c.cmd === "discard" && c.sessionId === "ins1"));
+  manager.dispose();
+});
+
+test("manage('status') returns disk status while another operation is modifying", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinyasr-status-"));
+  const fakeBin = path.join(dir, "tinyasr-helper");
+  fs.writeFileSync(fakeBin, "");
+  fs.writeFileSync(
+    path.join(dir, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13-silero_vad.onnx"),
+    Buffer.alloc(16)
+  );
+  fs.writeFileSync(
+    path.join(dir, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226-fr-de.tzf"),
+    Buffer.alloc(16)
+  );
+  const manager = new TinyASRManager({
+    binary: fakeBin,
+    directory: dir,
+    idleUnloadMs: 0,
+  });
+  manager.modifying = true;
+  try {
+    const status = await manager.manage("status", "fr");
+    assert.deepEqual(status.installedLanguages, ["fr"]);
+    assert.equal(status.remainingMB.fr, 0);
+    assert.equal(status.autoReady, false);
+    assert.equal(manager.getInstalledLanguageHint("fr"), "fr");
+    assert.equal(manager.getInstalledLanguageHint("en"), "fr");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("transcribeAudioBuffer extracts 16kHz mono WAV PCM without odd-byte marker", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinyasr-wav-"));
+  const fakeBin = path.join(dir, "tinyasr-helper");
+  fs.writeFileSync(fakeBin, "");
+  fs.writeFileSync(
+    path.join(dir, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13-silero_vad.onnx"),
+    Buffer.alloc(16)
+  );
+  fs.writeFileSync(
+    path.join(dir, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20-en-es-it-pt.tzf"),
+    Buffer.alloc(16)
+  );
+  // Build minimal valid 16kHz mono PCM16 WAV (4 samples = 8 bytes).
+  const pcm = Buffer.from([1, 0, 2, 0, 3, 0, 4, 0]);
+  const wav = Buffer.alloc(44 + pcm.length);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + pcm.length, 4);
+  wav.write("WAVE", 8);
+  wav.write("fmt ", 12);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24);
+  wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(pcm.length, 40);
+  pcm.copy(wav, 44);
+  assert.deepEqual(extractPcm16FromWav(wav), pcm);
+
+  let receivedArgs = null;
+  let receivedPcm = Buffer.alloc(0);
+  const spawnProcess = (binary, args) => {
+    receivedArgs = [binary, ...args];
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.kill = () => {};
+    const chunks = [];
+    child.stdin.on("data", (c) => chunks.push(c));
+    child.stdin.on("end", () => {
+      receivedPcm = Buffer.concat(chunks);
+      child.stdout.write(JSON.stringify({ text: "Hello fallback.", detectedLanguage: "en" }));
+      child.stdout.end();
+      queueMicrotask(() => child.emit("close", 0));
+    });
+    return child;
+  };
+  const manager = new TinyASRManager({
+    binary: fakeBin,
+    directory: dir,
+    spawnProcess,
+    idleUnloadMs: 0,
+  });
+  try {
+    const out = await manager.transcribeAudioBuffer(wav, { language: "en" });
+    assert.deepEqual(out, {
+      success: true,
+      text: "Hello fallback.",
+      source: "tinyasr",
+      model: "tinyasr-en",
+    });
+    assert.deepEqual(receivedArgs, [fakeBin, "transcribe", dir, "en"]);
+    assert.deepEqual(receivedPcm, pcm);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

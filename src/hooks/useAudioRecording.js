@@ -1099,43 +1099,48 @@ export const useAudioRecording = (toast, options = {}) => {
         setIsPreparing(false);
         setIsStopping(false);
         if (error?.code === "TINY_ASR") {
+          if (error.inserted === true) return;
+          const packOf = (lang) => (lang === "fr" ? "fr-de" : "en-es-it-pt");
+          const currentPack = error.detectedLanguage ? packOf(error.detectedLanguage) : null;
+          const seenPacks = new Set(currentPack ? [currentPack] : []);
+          const overrideChoices = (error.candidates || []).filter((lang) => {
+            if (lang === error.detectedLanguage) return false;
+            const pack = packOf(lang);
+            if (seenPacks.has(pack)) return false;
+            seenPacks.add(pack);
+            return true;
+          });
           const detected = error.detectedLanguage ? ` (${error.detectedLanguage.toUpperCase()})` : "";
           const description =
             error.reason === "secure_field"
               ? "Dictation is blocked in secure password fields."
-              : error.uncertain
-                ? `Language detection${detected} was uncertain. Check the text or retry with an explicit language.`
-                : error.transcript
-                  ? `The original selection changed or direct insertion was unavailable${detected}.`
-                  : "Check the microphone and the installed language pack.";
+              : error.transcript
+                ? `The original selection changed or direct insertion was unavailable${detected}.`
+                : "Check the microphone and the installed language pack.";
+          const retryLang =
+            error.canRetry && error.sessionId && overrideChoices.length > 0
+              ? overrideChoices[0]
+              : null;
           showDictationError({
             title: error.transcript ? "TinyASR held your transcript" : "TinyASR could not transcribe",
-            description,
+            description: retryLang
+              ? `${description} Retry in ${retryLang.toUpperCase()}?`
+              : description,
             transcript: error.transcript,
             offerTranscript: Boolean(error.transcript),
-            retryable: false,
-          });
-          if (error.canRetry && error.sessionId) {
-            const overrideChoices = (error.candidates || []).filter(
-              (lang) => lang !== error.detectedLanguage
-            );
-            if (overrideChoices.length > 0) {
-              toast?.({
-                title: `Retry TinyASR in ${overrideChoices.map((l) => l.toUpperCase()).join(" / ")}?`,
-                description: "The raw audio buffer stays in memory only until dismissed.",
-                variant: "default",
-                action: {
-                  label: `Retry ${overrideChoices[0].toUpperCase()}`,
-                  onClick: async () => {
+            retryable: Boolean(retryLang),
+            ...(retryLang
+              ? {
+                  onRetry: async () => {
                     try {
                       const retried = await audioManagerRef.current.retryTiny(
                         error.sessionId,
-                        overrideChoices[0]
+                        retryLang
                       );
                       if (retried?.inserted) dismissDictationError?.();
                       else if (retried?.text) {
                         showDictationError({
-                          title: `TinyASR (${overrideChoices[0].toUpperCase()}) held your transcript`,
+                          title: `TinyASR (${retryLang.toUpperCase()}) held your transcript`,
                           description: "Copy or insert manually from the preview.",
                           transcript: retried.text,
                           offerTranscript: true,
@@ -1146,10 +1151,9 @@ export const useAudioRecording = (toast, options = {}) => {
                       void audioManagerRef.current.discardTiny(error.sessionId).catch(() => {});
                     }
                   },
-                },
-              });
-            }
-          }
+                }
+              : {}),
+          });
           return;
         }
         if (error?.code === "TRANSCRIPTION_CANCELLED" || error?.code === "REASON_CANCELLED") return;

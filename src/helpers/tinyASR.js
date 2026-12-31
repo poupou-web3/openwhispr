@@ -13,6 +13,107 @@ const MAX_VOCAB_TERMS = 200;
 const MAX_VOCAB_TERM_LEN = 64;
 const IDLE_UNLOAD_MS = 5 * 60 * 1000;
 const MAX_LINE_BYTES = 512 * 1024;
+const TINY_ASSETS = {
+  vad: {
+    file: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13-silero_vad.onnx",
+    bytes: 1_936_861,
+  },
+  french: {
+    file: "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226-fr-de.tzf",
+    bytes: 32_274_593,
+  },
+  latin: {
+    file: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20-en-es-it-pt.tzf",
+    bytes: 32_201_841,
+  },
+  lid: {
+    file: "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876-tinylid.bin",
+    bytes: 3_877_996,
+  },
+};
+
+function toBuffer(input) {
+  if (Buffer.isBuffer(input)) return input;
+  if (input instanceof ArrayBuffer) return Buffer.from(input);
+  if (ArrayBuffer.isView(input)) {
+    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  }
+  return null;
+}
+
+// Extracts mono 16 kHz PCM16 directly from a RIFF/WAVE buffer; returns null if conversion is needed.
+function extractPcm16FromWav(input) {
+  const buf = toBuffer(input);
+  if (!buf || buf.length < 44) return null;
+  if (buf.subarray(0, 4).toString("ascii") !== "RIFF" || buf.subarray(8, 12).toString("ascii") !== "WAVE") {
+    return null;
+  }
+  let offset = 12;
+  let fmtOk = false;
+  while (offset + 8 <= buf.length) {
+    const id = buf.subarray(offset, offset + 4).toString("ascii");
+    const size = buf.readUInt32LE(offset + 4);
+    offset += 8;
+    if (id === "fmt " && size >= 16 && offset + 16 <= buf.length) {
+      const audioFormat = buf.readUInt16LE(offset);
+      const channels = buf.readUInt16LE(offset + 2);
+      const sampleRate = buf.readUInt32LE(offset + 4);
+      const bitsPerSample = buf.readUInt16LE(offset + 14);
+      fmtOk = audioFormat === 1 && channels === 1 && sampleRate === 16000 && bitsPerSample === 16;
+    } else if (id === "data") {
+      if (!fmtOk) return null;
+      const end = Math.min(offset + size, buf.length);
+      return buf.subarray(offset, offset + ((end - offset) & ~1));
+    }
+    offset += size + (size & 1);
+  }
+  return null;
+}
+
+function convertAudioWithFfmpeg(audioBuffer, ffmpegPath, signal) {
+  return new Promise((resolve, reject) => {
+    if (!ffmpegPath) {
+      reject(new Error("FFmpeg not available for TinyASR audio conversion"));
+      return;
+    }
+    if (signal?.aborted) {
+      reject(Object.assign(new Error("Cancelled"), { name: "AbortError" }));
+      return;
+    }
+    const child = spawn(
+      ffmpegPath,
+      ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    );
+    const chunks = [];
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener?.("abort", onAbort);
+      fn(val);
+    };
+    const onAbort = () => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      finish(reject, Object.assign(new Error("Cancelled"), { name: "AbortError" }));
+    };
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+    child.stdout.on("data", (chunk) => chunks.push(chunk));
+    child.stdin.on("error", () => {});
+    child.once("error", (err) => finish(reject, err));
+    child.once("close", (code) => {
+      if (code !== 0) {
+        finish(reject, new Error("FFmpeg conversion failed for TinyASR"));
+        return;
+      }
+      const out = Buffer.concat(chunks);
+      finish(resolve, out.subarray(0, out.length & ~1));
+    });
+    child.stdin.end(audioBuffer);
+  });
+}
 
 function sanitizeVocabulary(terms) {
   if (!Array.isArray(terms)) return [];
@@ -251,12 +352,155 @@ class TinyASRManager {
     }
   }
 
+  _presentAsset(assetKey) {
+    const asset = TINY_ASSETS[assetKey];
+    if (!asset || !this.directory) return false;
+    try {
+      const stat = fs.statSync(path.join(this.directory, asset.file));
+      return stat.isFile() && stat.size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  getInstalledStatus() {
+    const hasVad = this._presentAsset("vad");
+    const hasFr = this._presentAsset("french");
+    const hasLatin = this._presentAsset("latin");
+    const hasLid = this._presentAsset("lid");
+    const installedLanguages = hasVad
+      ? [
+          ...(hasFr ? ["fr"] : []),
+          ...(hasLatin ? ["en", "es"] : []),
+        ]
+      : [];
+    const remainingBytes = (keys) =>
+      keys.reduce((sum, key) => (this._presentAsset(key) ? sum : sum + TINY_ASSETS[key].bytes), 0);
+    const remainingMB = {
+      fr: remainingBytes(["vad", "french"]) / 1_000_000,
+      en: remainingBytes(["vad", "latin"]) / 1_000_000,
+      es: remainingBytes(["vad", "latin"]) / 1_000_000,
+      auto: remainingBytes(["vad", "lid"]) / 1_000_000,
+    };
+    const installedBytes = Object.keys(TINY_ASSETS).reduce((sum, key) => {
+      try {
+        const stat = fs.statSync(path.join(this.directory, TINY_ASSETS[key].file));
+        return stat.isFile() ? sum + stat.size : sum;
+      } catch {
+        return sum;
+      }
+    }, 0);
+    return {
+      remainingMB,
+      installedBytes,
+      installedLanguages,
+      autoReady: hasVad && hasLid && installedLanguages.length >= 2,
+    };
+  }
+
+  getInstalledLanguageHint(preferred) {
+    if (!this.binary || !fs.existsSync(this.binary) || !this._presentAsset("vad")) return null;
+    const hasFr = this._presentAsset("french");
+    const hasLatin = this._presentAsset("latin");
+    const hasLid = this._presentAsset("lid");
+    if (!hasFr && !hasLatin) return null;
+    const base = typeof preferred === "string" ? preferred.toLowerCase().split(/[-_]/)[0] : "";
+    if (base === "fr" && hasFr) return "fr";
+    if ((base === "en" || base === "es") && hasLatin) return base;
+    if (hasFr && hasLatin && hasLid) return "auto";
+    if (hasFr) return "fr";
+    if (hasLatin) return "en";
+    return null;
+  }
+
+  async transcribeAudioBuffer(audioBuffer, { language, ffmpegPath, signal } = {}) {
+    const lang = this.getInstalledLanguageHint(language);
+    if (!lang) throw new Error("No TinyASR language pack installed");
+    const raw = toBuffer(audioBuffer);
+    if (!raw || raw.length === 0) {
+      return { success: true, text: "", source: "tinyasr", model: `tinyasr-${lang}` };
+    }
+    const pcm = extractPcm16FromWav(raw) ?? (await convertAudioWithFfmpeg(raw, ffmpegPath, signal));
+    const evenPcm = pcm.subarray(0, pcm.length & ~1);
+    if (evenPcm.length === 0) {
+      return { success: true, text: "", source: "tinyasr", model: `tinyasr-${lang}` };
+    }
+    if (signal?.aborted) {
+      throw Object.assign(new Error("Cancelled"), { name: "AbortError" });
+    }
+    return new Promise((resolve, reject) => {
+      const child = this.spawnProcess(this.binary, ["transcribe", this.directory, lang], {
+        stdio: ["pipe", "pipe", "ignore"],
+      });
+      let output = "";
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener?.("abort", onAbort);
+        fn(value);
+      };
+      const onAbort = () => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        finish(reject, Object.assign(new Error("Cancelled"), { name: "AbortError" }));
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        finish(reject, new Error("TinyASR transcription timed out"));
+      }, (MAX_SECONDS + 30) * 1000);
+      timer.unref?.();
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => {
+        output += chunk;
+        if (output.length > MAX_LINE_BYTES) {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+          finish(reject, new Error("TinyASR output exceeded limit"));
+        }
+      });
+      child.stdin.on("error", () => {});
+      child.once("error", (err) => finish(reject, err));
+      child.once("close", (code) => {
+        if (code !== 0) {
+          finish(reject, new Error("TinyASR helper failed"));
+          return;
+        }
+        try {
+          const parsed = JSON.parse(output);
+          const detected = parsed.detectedLanguage || lang;
+          finish(resolve, {
+            success: true,
+            text: typeof parsed.text === "string" ? parsed.text.trim() : "",
+            source: "tinyasr",
+            model: `tinyasr-${detected}`,
+          });
+        } catch (err) {
+          finish(reject, err);
+        }
+      });
+      for (let off = 0; off < evenPcm.length; off += MAX_CHUNK_BYTES) {
+        child.stdin.write(evenPcm.subarray(off, Math.min(off + MAX_CHUNK_BYTES, evenPcm.length)));
+      }
+      child.stdin.end();
+    });
+  }
+
   async manage(action, language, { policy } = {}) {
     if (!MANAGE_ACTIONS.has(action)) throw new Error("Invalid TinyASR action");
     if (action !== "status" && action !== "unload" && !LANGUAGES.has(language)) {
       throw new Error("Invalid TinyASR language");
     }
-    if (this.modifying) throw new Error("TinyASR management already in progress");
+    if (this.modifying) {
+      if (action === "status") return this.getInstalledStatus();
+      throw new Error("TinyASR management already in progress");
+    }
     this.modifying = true;
     this._clearIdleTimer();
     let lease = null;
@@ -420,7 +664,7 @@ class TinyASRManager {
       if (active.lease && policy) policy.assertCurrent(active.lease);
       let result = await this._send({ cmd: "finish", sessionId, commit: true }, 30_000);
       result = await this._maybeFallbackPaste(sessionId, result);
-      if (result.canRetry && (!result.inserted || result.uncertain)) {
+      if (result.canRetry && !result.inserted) {
         this.retainedSessionId = sessionId;
       } else {
         this.retainedSessionId = null;
@@ -595,6 +839,7 @@ module.exports = {
   TinyASRManager,
   launch,
   sanitizeVocabulary,
+  extractPcm16FromWav,
   LANGUAGES,
   IDLE_UNLOAD_MS,
 };
