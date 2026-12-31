@@ -215,3 +215,90 @@ test("returns ready when inventory APIs are absent (unit tests / minimal mocks)"
   });
   assert.deepEqual(res, { kind: "ready" });
 });
+
+test("stale tinyASRLanguage falls back to downloaded Whisper base and clears key", async () => {
+  const { resolveInstalledLocalEngine, applyReconciledLocalEngine } = await load();
+  const res = await resolveInstalledLocalEngine({
+    settings: {
+      useLocalWhisper: true,
+      localTranscriptionProvider: "whisper",
+      whisperModel: "base",
+    },
+    tinyASRLanguage: "fr",
+    api: {
+      tinyASRManage: async () => ({ autoReady: false, installedLanguages: [] }),
+      listWhisperModels: async () => ({
+        success: true,
+        models: [{ model: "base", downloaded: true }],
+      }),
+      listParakeetModels: async () => ({ success: true, models: [] }),
+    },
+  });
+  assert.deepEqual(res, { kind: "whisper", model: "base" });
+
+  const storage = makeStorage();
+  storage.setItem("tinyASRLanguage", "fr");
+  const { store, calls } = makeStore();
+  applyReconciledLocalEngine(res, { storage, api: {}, store });
+  assert.equal(storage.getItem("tinyASRLanguage"), null);
+  assert.deepEqual(calls.provider, ["whisper"]);
+  assert.deepEqual(calls.whisper, ["base"]);
+});
+
+test("stale tinyASRLanguage auto repairs to installed fr pack", async () => {
+  const { resolveInstalledLocalEngine } = await load();
+  const res = await resolveInstalledLocalEngine({
+    settings: { useLocalWhisper: true, localTranscriptionProvider: "whisper", whisperModel: "base" },
+    tinyASRLanguage: "auto",
+    api: {
+      tinyASRManage: async () => ({ autoReady: false, installedLanguages: ["fr"] }),
+      listWhisperModels: async () => ({ success: true, models: [] }),
+      listParakeetModels: async () => ({ success: true, models: [] }),
+    },
+  });
+  assert.deepEqual(res, { kind: "tinyasr", language: "fr" });
+});
+
+test("stale tinyASRLanguage clears key when resolution is none", async () => {
+  const { resolveInstalledLocalEngine, applyReconciledLocalEngine } = await load();
+  const res = await resolveInstalledLocalEngine({
+    settings: { useLocalWhisper: true, localTranscriptionProvider: "whisper", whisperModel: "base" },
+    tinyASRLanguage: "fr",
+    api: {
+      tinyASRManage: async () => ({ autoReady: false, installedLanguages: [] }),
+      listWhisperModels: async () => ({ success: true, models: [] }),
+      listParakeetModels: async () => ({ success: true, models: [] }),
+    },
+  });
+  assert.deepEqual(res, { kind: "none" });
+
+  const storage = makeStorage();
+  storage.setItem("tinyASRLanguage", "fr");
+  const { store } = makeStore();
+  applyReconciledLocalEngine(res, { storage, api: {}, store });
+  assert.equal(storage.getItem("tinyASRLanguage"), null);
+});
+
+test("valid tinyASRLanguage short-circuits without querying Whisper or Parakeet", async () => {
+  const { resolveInstalledLocalEngine } = await load();
+  let whisperCalled = false;
+  let parakeetCalled = false;
+  const res = await resolveInstalledLocalEngine({
+    settings: { useLocalWhisper: true, localTranscriptionProvider: "whisper", whisperModel: "base" },
+    tinyASRLanguage: "fr",
+    api: {
+      tinyASRManage: async () => ({ autoReady: false, installedLanguages: ["fr"] }),
+      listWhisperModels: async () => {
+        whisperCalled = true;
+        return { success: true, models: [] };
+      },
+      listParakeetModels: async () => {
+        parakeetCalled = true;
+        return { success: true, models: [] };
+      },
+    },
+  });
+  assert.deepEqual(res, { kind: "ready" });
+  assert.equal(whisperCalled, false);
+  assert.equal(parakeetCalled, false);
+});

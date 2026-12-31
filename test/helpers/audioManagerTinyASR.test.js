@@ -274,3 +274,30 @@ test("startTiny surfaces underlying tinyASRStart error message in onError", asyn
     },
   ]);
 });
+
+test("_finishTiny finalizes streamed audio when pcmTap stop returns 'partial'", async (t) => {
+  const { window, createManager } = await load(t);
+  let endedCommit = null;
+  const errors = [];
+  attachElectronAPI(window, {
+    tinyASREnd: async (_id, commit) => {
+      endedCommit = commit;
+      return { text: "Je serai là.", inserted: true, detectedLanguage: "fr" };
+    },
+  });
+
+  const manager = createManager({
+    _markCaptureStreamReleased: () => {},
+    onError: (err) => errors.push(err),
+    onStateChange: () => {},
+  });
+  const take = {
+    id: "partial-1",
+    sameOwner: () => true,
+    prepared: { stream: fakeStream(), pcmTap: { stop: async () => "partial", close() {} } },
+  };
+  manager._tiny = take;
+  await manager._finishTiny(take);
+  assert.equal(endedCommit, true);
+  assert.deepEqual(errors, []);
+});

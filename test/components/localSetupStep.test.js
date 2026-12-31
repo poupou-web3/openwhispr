@@ -76,6 +76,7 @@ function makeApi({
   availableBytes = PLENTY,
   active = [],
   holdInventory = false,
+  tinyStatusResponse,
 } = {}) {
   // Held, the on-disk lists answer only once the test releases them.
   const inventory = holdInventory ? deferred() : { promise: Promise.resolve() };
@@ -127,7 +128,11 @@ function makeApi({
     tinyASRManage: (action, language) => {
       calls.tinyasr.push({ action, language });
       if (action === "status") {
-        return inventory.promise.then(() => ({ ok: true, remainingMB: tinyRemaining() }));
+        return inventory.promise.then(() =>
+          tinyStatusResponse !== undefined
+            ? tinyStatusResponse
+            : { ok: true, remainingMB: tinyRemaining() }
+        );
       }
       if (action === "install") {
         const key = `tinyasr-${language}`;
@@ -1150,3 +1155,36 @@ for (const scenario of [
     }
   });
 }
+
+test("hides TinyASR and defaults to Cohere Nano when tinyasr-helper is unavailable", async (t) => {
+  const s = await mount(t, { tinyStatusResponse: null });
+  assert.equal(
+    elements(s.container, (node) => node.attributes["data-dictation-option"] === TINY_EN).length,
+    0
+  );
+  assert.equal(s.option(COHERE).attributes["aria-checked"], "true");
+  await s.click(s.button());
+  assert.deepEqual(s.calls.parakeet, [COHERE]);
+  await s.finish(COHERE);
+  await s.click(s.button());
+  assert.equal(s.selectedPlans[0].rows.find((r) => r.id === "dictation").modelId, COHERE);
+});
+
+test("unlocks dictation chooser after a failed download so user can switch to Cohere Nano", async (t) => {
+  const s = await mount(t);
+  assert.equal(s.option(TINY_EN).attributes["aria-checked"], "true");
+  await s.click(s.button());
+  assert.equal(isDisabled(s.option(COHERE)), true);
+
+  await s.finish(TINY_EN, null);
+  assert.equal(isDisabled(s.button()), true);
+  assert.equal(isDisabled(s.option(COHERE)), false, "chooser unlocks on failed dictation");
+
+  await s.selectOnlyOption(COHERE);
+  assert.equal(isDisabled(s.button()), false, "reset enables downloading newly selected model");
+  await s.click(s.button());
+  assert.deepEqual(s.calls.parakeet, [COHERE]);
+  await s.finish(COHERE);
+  await s.click(s.button());
+  assert.equal(s.selectedPlans[0].rows.find((r) => r.id === "dictation").modelId, COHERE);
+});

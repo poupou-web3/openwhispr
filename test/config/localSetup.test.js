@@ -852,11 +852,11 @@ test("buildTinyASRSelectionRow deduplicates EN+ES and appends TinyLID for multi-
   assert.equal(rowSizeLabel(single, null), "~34 MB");
 
   const enEs = buildTinyASRSelectionRow(["es", "en"]);
-  assert.equal(enEs.modelId, "tinyasr-auto");
+  assert.equal(enEs.modelId, "tinyasr-en");
   assert.deepEqual(enEs.tinyASRLanguages, ["en", "es"]);
   assert.deepEqual(enEs.download, { kind: "tinyasr", id: "en", bytes: TINY_ASR_ONBOARDING_BYTES });
-  assert.deepEqual(enEs.extraDownloads, [{ kind: "tinyasr", id: "auto", bytes: TINY_ASR_LID_BYTES }]);
-  assert.equal(rowSizeLabel(enEs, null), "~38 MB");
+  assert.equal(enEs.extraDownloads, undefined);
+  assert.equal(rowSizeLabel(enEs, null), "~34 MB");
 
   const frEn = buildTinyASRSelectionRow(["en", "fr"]);
   assert.equal(frEn.modelId, "tinyasr-auto");

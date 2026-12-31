@@ -26,9 +26,12 @@ function validateProviderUrl(rawUrl, { strictOffline = isStrictOfflineMode() } =
   const loopback = isLoopbackHost(parsed.hostname);
   if (parsed.protocol === "https:") {
     if (strictOffline && !loopback) {
-      throw Object.assign(new Error("External network requests are blocked in Strict Offline Mode"), {
-        code: "STRICT_OFFLINE_BLOCKED",
-      });
+      throw Object.assign(
+        new Error("External network requests are blocked in Strict Offline Mode"),
+        {
+          code: "STRICT_OFFLINE_BLOCKED",
+        }
+      );
     }
     return parsed;
   }
@@ -121,8 +124,12 @@ async function executeProviderHttpFetch(
   const parsed = validateProviderUrl(request.url, { strictOffline });
   const headers = sanitizeHeaders(request.headers);
   const body = method === "GET" || method === "HEAD" ? undefined : buildBody(request);
-  const timeoutMs = Math.min(Math.max(Number(request.timeoutMs) || DEFAULT_TIMEOUT_MS, 500), 120_000);
-  const redirectMode = request.redirect === "manual" || request.redirect === "error" ? "manual" : "follow";
+  const timeoutMs = Math.min(
+    Math.max(Number(request.timeoutMs) || DEFAULT_TIMEOUT_MS, 500),
+    120_000
+  );
+  const redirectMode =
+    request.redirect === "manual" || request.redirect === "error" ? "manual" : "follow";
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -143,7 +150,14 @@ async function executeProviderHttpFetch(
       responseHeaders[key.toLowerCase()] = value;
     });
     if (response.type === "opaqueredirect") {
-      return { ok: false, status: 0, statusText: "", type: "opaqueredirect", headers: responseHeaders, bodyText: "" };
+      return {
+        ok: false,
+        status: 0,
+        statusText: "",
+        type: "opaqueredirect",
+        headers: responseHeaders,
+        bodyText: "",
+      };
     }
     const bodyText = await readBoundedBody(response);
     return {

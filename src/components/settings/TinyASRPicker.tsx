@@ -42,7 +42,18 @@ export function TinyASRPicker() {
       const result = await window.electronAPI.tinyASRManage(action, language);
       if (result && "remainingMB" in result) {
         setStatus(result);
-        if (action === "install" && (!selected || language === "auto")) {
+        const installed = result.installedLanguages ?? [];
+        const current = localStorage.getItem("tinyASRLanguage") || "";
+        const currentValid =
+          !current ||
+          (current === "auto" ? result.autoReady === true : installed.includes(current));
+        if (!currentValid) {
+          const repaired = result.autoReady ? "auto" : (installed[0] ?? "");
+          if (repaired) localStorage.setItem("tinyASRLanguage", repaired);
+          else localStorage.removeItem("tinyASRLanguage");
+          setSelected(repaired);
+          window.dispatchEvent(new Event("tinyasr-selection-changed"));
+        } else if (action === "install" && (!selected || language === "auto")) {
           const next = result.autoReady && language === "auto" ? "auto" : language;
           localStorage.setItem("tinyASRLanguage", next);
           useSettingsStore.getState().setCloudTranscriptionForAllScopes({ useLocalWhisper: true });
@@ -87,7 +98,8 @@ export function TinyASRPicker() {
 
   const sizes = status?.remainingMB || null;
   const installedMB = ((status?.installedBytes || 0) / 1_000_000).toFixed(1);
-  const installedCount = status?.installedLanguages?.length || 0;
+  const packOf = (lang: string) => (lang === "fr" ? "fr-de" : "en-es-it-pt");
+  const installedPackCount = new Set((status?.installedLanguages ?? []).map(packOf)).size;
 
   return (
     <section className="space-y-3 rounded-lg border border-default p-3 text-sm">
@@ -122,11 +134,12 @@ export function TinyASRPicker() {
         TINY_ASR_LANGUAGES.map(({ code, name, pack }) => {
           const missingMB = sizes[code] ?? 0;
           const missing = missingMB > 0;
-          if (code === "auto" && installedCount < 2) {
+          if (code === "auto" && installedPackCount < 2) {
             return (
               <div className="flex items-center gap-2 text-xs text-secondary" key={code}>
                 <span className="flex-1">
-                  {name} — install at least 2 languages to enable automatic detection
+                  {name} — install both French and English/Spanish packs to enable automatic
+                  detection
                 </span>
               </div>
             );
@@ -134,6 +147,7 @@ export function TinyASRPicker() {
           if (missing && code === "es") return null;
           const inUse =
             selected === code ||
+            (selected === "auto" && pack !== "tinylid") ||
             (code !== "auto" &&
               selected !== "auto" &&
               TINY_ASR_LANGUAGES.some((item) => item.code === selected && item.pack === pack));
@@ -184,11 +198,7 @@ export function TinyASRPicker() {
 
       <div className="flex items-center justify-between gap-2 border-t border-default pt-2 text-xs">
         <label className="flex items-center gap-2 text-secondary">
-          <input
-            type="checkbox"
-            checked={usePersonalVocab}
-            onChange={togglePersonalVocab}
-          />
+          <input type="checkbox" checked={usePersonalVocab} onChange={togglePersonalVocab} />
           Opt-in: apply local personal dictionary to TinyASR transcripts
         </label>
         {usePersonalVocab && (

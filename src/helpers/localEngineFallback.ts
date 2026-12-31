@@ -19,8 +19,12 @@ interface TinyStatus {
 }
 
 export interface LocalInventoryApi {
-  listWhisperModels?: () => Promise<{ success?: boolean; models?: ModelEntry[] } | null | undefined>;
-  listParakeetModels?: () => Promise<{ success?: boolean; models?: ModelEntry[] } | null | undefined>;
+  listWhisperModels?: () => Promise<
+    { success?: boolean; models?: ModelEntry[] } | null | undefined
+  >;
+  listParakeetModels?: () => Promise<
+    { success?: boolean; models?: ModelEntry[] } | null | undefined
+  >;
   tinyASRManage?: (action: string, language?: string) => Promise<TinyStatus | null | undefined>;
 }
 
@@ -39,6 +43,12 @@ function downloadedIds(result: { models?: ModelEntry[] } | null | undefined): st
   return result.models.filter((entry) => entry?.downloaded === true).map((entry) => entry.model);
 }
 
+function isTinyInstalled(tinyRes: TinyStatus | null | undefined, lang: string): boolean {
+  if (!tinyRes) return false;
+  if (lang === "auto") return tinyRes.autoReady === true;
+  return Array.isArray(tinyRes.installedLanguages) && tinyRes.installedLanguages.includes(lang);
+}
+
 export async function resolveInstalledLocalEngine({
   settings,
   tinyASRLanguage,
@@ -48,7 +58,11 @@ export async function resolveInstalledLocalEngine({
   tinyASRLanguage: string | null | undefined;
   api: LocalInventoryApi | null | undefined;
 }): Promise<LocalEngineResolution> {
-  if (!settings.useLocalWhisper || (tinyASRLanguage && tinyASRLanguage.trim().length > 0)) {
+  if (!settings.useLocalWhisper) {
+    return { kind: "ready" };
+  }
+  const storedTiny = typeof tinyASRLanguage === "string" ? tinyASRLanguage.trim() : "";
+  if (storedTiny && typeof api?.tinyASRManage !== "function") {
     return { kind: "ready" };
   }
   const hasAnyInventory =
@@ -59,35 +73,57 @@ export async function resolveInstalledLocalEngine({
     return { kind: "ready" };
   }
 
-  const [whisperRes, parakeetRes, tinyRes] = await Promise.all([
-    typeof api.listWhisperModels === "function"
-      ? api.listWhisperModels().catch(() => undefined)
-      : Promise.resolve(undefined),
-    typeof api.listParakeetModels === "function"
-      ? api.listParakeetModels().catch(() => undefined)
-      : Promise.resolve(undefined),
-    typeof api.tinyASRManage === "function"
-      ? api.tinyASRManage("status", "fr").catch(() => undefined)
-      : Promise.resolve(undefined),
-  ]);
+  let tinyRes: TinyStatus | null | undefined;
+  let whisperRes: { success?: boolean; models?: ModelEntry[] } | null | undefined;
+  let parakeetRes: { success?: boolean; models?: ModelEntry[] } | null | undefined;
+
+  if (storedTiny) {
+    tinyRes = await api.tinyASRManage!("status", "fr").catch(() => undefined);
+    if (isTinyInstalled(tinyRes, storedTiny)) {
+      return { kind: "ready" };
+    }
+    [whisperRes, parakeetRes] = await Promise.all([
+      typeof api.listWhisperModels === "function"
+        ? api.listWhisperModels().catch(() => undefined)
+        : Promise.resolve(undefined),
+      typeof api.listParakeetModels === "function"
+        ? api.listParakeetModels().catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+  } else {
+    [whisperRes, parakeetRes, tinyRes] = await Promise.all([
+      typeof api.listWhisperModels === "function"
+        ? api.listWhisperModels().catch(() => undefined)
+        : Promise.resolve(undefined),
+      typeof api.listParakeetModels === "function"
+        ? api.listParakeetModels().catch(() => undefined)
+        : Promise.resolve(undefined),
+      typeof api.tinyASRManage === "function"
+        ? api.tinyASRManage("status", "fr").catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+  }
 
   const whisperModels = downloadedIds(whisperRes);
   const parakeetModels = downloadedIds(parakeetRes);
   const provider = settings.localTranscriptionProvider || "whisper";
 
-  // Check if the currently configured model is already installed (or unverifiable because its API is absent).
-  if (provider === "whisper") {
-    if (typeof api.listWhisperModels !== "function") return { kind: "ready" };
-    if (whisperModels.includes(settings.whisperModel || "base")) return { kind: "ready" };
-  } else if (provider === "cohere") {
-    if (typeof api.listParakeetModels !== "function") return { kind: "ready" };
-    if (settings.cohereModel && parakeetModels.includes(settings.cohereModel)) {
-      return { kind: "ready" };
-    }
-  } else if (provider === "nvidia") {
-    if (typeof api.listParakeetModels !== "function") return { kind: "ready" };
-    if (settings.parakeetModel && parakeetModels.includes(settings.parakeetModel)) {
-      return { kind: "ready" };
+  // Check if the currently configured standard model is already installed.
+  // When storedTiny is stale, return the standard engine explicitly so callers clear the stale key.
+  if (!storedTiny) {
+    if (provider === "whisper") {
+      if (typeof api.listWhisperModels !== "function") return { kind: "ready" };
+      if (whisperModels.includes(settings.whisperModel || "base")) return { kind: "ready" };
+    } else if (provider === "cohere") {
+      if (typeof api.listParakeetModels !== "function") return { kind: "ready" };
+      if (settings.cohereModel && parakeetModels.includes(settings.cohereModel)) {
+        return { kind: "ready" };
+      }
+    } else if (provider === "nvidia") {
+      if (typeof api.listParakeetModels !== "function") return { kind: "ready" };
+      if (settings.parakeetModel && parakeetModels.includes(settings.parakeetModel)) {
+        return { kind: "ready" };
+      }
     }
   }
 
@@ -99,7 +135,28 @@ export async function resolveInstalledLocalEngine({
     return { kind: "tinyasr", language: tinyRes.installedLanguages[0] };
   }
 
-  // 2. Prefer downloaded Cohere / Ribbon 1 / Parakeet models.
+  // 2. If a stale TinyASR selection existed, keep the user's configured standard model when downloaded.
+  if (storedTiny) {
+    if (provider === "whisper" && whisperModels.includes(settings.whisperModel || "base")) {
+      return { kind: "whisper", model: settings.whisperModel || "base" };
+    }
+    if (
+      provider === "cohere" &&
+      settings.cohereModel &&
+      parakeetModels.includes(settings.cohereModel)
+    ) {
+      return { kind: "parakeet", provider: "cohere", model: settings.cohereModel };
+    }
+    if (
+      provider === "nvidia" &&
+      settings.parakeetModel &&
+      parakeetModels.includes(settings.parakeetModel)
+    ) {
+      return { kind: "parakeet", provider: "nvidia", model: settings.parakeetModel };
+    }
+  }
+
+  // 3. Prefer downloaded Cohere / Ribbon 1 / Parakeet models.
   if (parakeetModels.length > 0) {
     const preferred =
       PREFERRED_PARAKEET_MODELS.find((id) => parakeetModels.includes(id)) ?? parakeetModels[0];
@@ -111,7 +168,7 @@ export async function resolveInstalledLocalEngine({
     };
   }
 
-  // 3. Fall back to any downloaded Whisper model.
+  // 4. Fall back to any downloaded Whisper model.
   if (whisperModels.length > 0) {
     return { kind: "whisper", model: whisperModels[0] };
   }
@@ -161,6 +218,11 @@ export function applyReconciledLocalEngine(
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("tinyasr-selection-changed"));
     }
+  } else if (resolution.kind === "none") {
+    storage?.removeItem("tinyASRLanguage");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("tinyasr-selection-changed"));
+    }
   }
   return resolution;
 }
@@ -173,7 +235,7 @@ export async function reconcileInstalledLocalEngine(): Promise<LocalEngineResolu
     tinyASRLanguage,
     api: typeof window !== "undefined" ? window.electronAPI : null,
   });
-  if (resolution.kind !== "ready" && resolution.kind !== "none") {
+  if (resolution.kind !== "ready") {
     applyReconciledLocalEngine(resolution);
   }
   return resolution;

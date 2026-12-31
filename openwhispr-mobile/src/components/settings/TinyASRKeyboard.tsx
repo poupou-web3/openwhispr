@@ -45,6 +45,9 @@ export function TinyASRKeyboard(): React.JSX.Element | null {
   if (!status) return null;
   const { remainingMB, selected, installedLanguages = [], installedBytes = 0 } = status;
   const installedMB = (installedBytes / 1_000_000).toFixed(1);
+  const distinctPacks = new Set(
+    installedLanguages.map((lang) => (lang === "fr" ? "fr-de" : "en-es-it-pt"))
+  ).size;
 
   return (
     <SettingsSection
@@ -67,7 +70,7 @@ export function TinyASRKeyboard(): React.JSX.Element | null {
         ] as const
       ).map(([code, title]) => {
         if (code === 'es' && (remainingMB.en ?? 1) > 0) return null;
-        if (code === 'auto' && installedLanguages.length < 2) return null;
+        if (code === 'auto' && distinctPacks < 2) return null;
         const missingMB = remainingMB[code] ?? 0;
         const displayTitle = code === 'en' && missingMB > 0 ? 'English + Spanish (shared)' : title;
         const description =
@@ -91,9 +94,11 @@ export function TinyASRKeyboard(): React.JSX.Element | null {
       {(['fr', 'en', 'auto'] as const).map((code) => {
         const present = (remainingMB[code] ?? 1) === 0;
         const inUse =
-          code === 'en'
-            ? selected === 'en' || selected === 'es'
-            : selected === code;
+          selected === 'auto'
+            ? true
+            : code === 'en'
+              ? selected === 'en' || selected === 'es'
+              : selected === code;
         if (!present || inUse) return null;
         const label =
           code === 'fr'

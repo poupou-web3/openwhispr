@@ -703,3 +703,113 @@ test("_maybeFallbackPaste hides and showInactive()s a focused mainWindow when ac
   assert.deepEqual(events, ["activateFailed", "hide", "showInactive", "paste"]);
   manager.dispose();
 });
+
+test("retrySession enforces policy gate and forwards uncertain flag", async () => {
+  let pasted = false;
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "finish") {
+      return {
+        ok: true,
+        text: "maybe",
+        inserted: false,
+        fallbackAllowed: false,
+        detectedLanguage: "en",
+        uncertain: true,
+        canRetry: true,
+        candidates: ["en", "fr"],
+      };
+    }
+    if (msg.cmd === "retry") {
+      return {
+        ok: true,
+        text: "peut-être",
+        inserted: false,
+        fallbackAllowed: true,
+        detectedLanguage: "fr",
+        uncertain: true,
+        canRetry: true,
+        candidates: ["en", "fr"],
+      };
+    }
+    return { ok: true };
+  });
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    clipboardManager: {
+      pasteText: async () => {
+        pasted = true;
+        return { pasted: true };
+      },
+    },
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("retry-policy", "auto", { retainForRetry: true });
+  await manager.finishSession("retry-policy", true);
+
+  let released = 0;
+  const denyPolicy = {
+    authorize: async () => {
+      throw new Error("POLICY_MODEL_BLOCKED");
+    },
+    assertCurrent: () => {},
+    release: () => {
+      released += 1;
+    },
+  };
+  await assert.rejects(
+    () => manager.retrySession("retry-policy", "fr", {}, { policy: denyPolicy }),
+    /POLICY_MODEL_BLOCKED/
+  );
+  assert.equal(pasted, false);
+
+  const allowPolicy = {
+    authorize: async (scope, modelId) => {
+      assert.equal(scope, "transcription");
+      assert.equal(modelId, "tinyasr");
+      return { signal: new AbortController().signal };
+    },
+    assertCurrent: () => {},
+    release: () => {
+      released += 1;
+    },
+  };
+  const retried = await manager.retrySession("retry-policy", "fr", {}, { policy: allowPolicy });
+  assert.equal(retried.uncertain, true);
+  assert.equal(retried.inserted, true);
+  assert.equal(pasted, true);
+  assert.equal(released, 1);
+  manager.dispose();
+});
+
+test("getInstalledStatus requires both french and latin packs for autoReady", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tinyasr-autoready-"));
+  const fakeBin = path.join(dir, "tinyasr-helper");
+  fs.writeFileSync(fakeBin, "");
+  fs.writeFileSync(
+    path.join(dir, "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13-silero_vad.onnx"),
+    Buffer.alloc(16)
+  );
+  fs.writeFileSync(
+    path.join(dir, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20-en-es-it-pt.tzf"),
+    Buffer.alloc(16)
+  );
+  fs.writeFileSync(
+    path.join(dir, "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876-tinylid.bin"),
+    Buffer.alloc(16)
+  );
+  const manager = new TinyASRManager({ binary: fakeBin, directory: dir, idleUnloadMs: 0 });
+  try {
+    assert.equal(manager.getInstalledStatus().autoReady, false);
+    fs.writeFileSync(
+      path.join(dir, "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226-fr-de.tzf"),
+      Buffer.alloc(16)
+    );
+    assert.equal(manager.getInstalledStatus().autoReady, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -16006,12 +16006,9 @@ class IPCHandlers {
             attendeeNames.length > 0
               ? [personal, attendeeNames, space, workspace]
               : [personal, space, workspace];
-          return this._transcribeLocalWhisperOrFallback(
-            wav,
-            whisperOptions,
-            dictionaryTiers,
-            { onEcho: "discard" }
-          );
+          return this._transcribeLocalWhisperOrFallback(wav, whisperOptions, dictionaryTiers, {
+            onEcho: "discard",
+          });
         }
         return this._transcribeLocalWhisperOrFallback(wav, whisperOptions);
       };

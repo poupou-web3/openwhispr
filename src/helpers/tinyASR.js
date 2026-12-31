@@ -45,7 +45,10 @@ function toBuffer(input) {
 function extractPcm16FromWav(input) {
   const buf = toBuffer(input);
   if (!buf || buf.length < 44) return null;
-  if (buf.subarray(0, 4).toString("ascii") !== "RIFF" || buf.subarray(8, 12).toString("ascii") !== "WAVE") {
+  if (
+    buf.subarray(0, 4).toString("ascii") !== "RIFF" ||
+    buf.subarray(8, 12).toString("ascii") !== "WAVE"
+  ) {
     return null;
   }
   let offset = 12;
@@ -82,7 +85,20 @@ function convertAudioWithFfmpeg(audioBuffer, ffmpegPath, signal) {
     }
     const child = spawn(
       ffmpegPath,
-      ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"],
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-f",
+        "s16le",
+        "pipe:1",
+      ],
       { stdio: ["pipe", "pipe", "ignore"] }
     );
     const chunks = [];
@@ -256,7 +272,9 @@ class TinyASRManager {
     this.stdoutBuffer = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => this._onData(child, chunk));
-    child.stdin.on("error", () => this._teardownChild(child, new Error("TinyASR helper pipe closed")));
+    child.stdin.on("error", () =>
+      this._teardownChild(child, new Error("TinyASR helper pipe closed"))
+    );
     child.once("error", (err) => this._teardownChild(child, err));
     child.once("close", () => this._teardownChild(child, new Error("TinyASR helper exited")));
     return child;
@@ -376,10 +394,7 @@ class TinyASRManager {
     const hasLatin = this._presentAsset("latin");
     const hasLid = this._presentAsset("lid");
     const installedLanguages = hasVad
-      ? [
-          ...(hasFr ? ["fr"] : []),
-          ...(hasLatin ? ["en", "es"] : []),
-        ]
+      ? [...(hasFr ? ["fr"] : []), ...(hasLatin ? ["en", "es"] : [])]
       : [];
     const remainingBytes = (keys) =>
       keys.reduce((sum, key) => (this._presentAsset(key) ? sum : sum + TINY_ASSETS[key].bytes), 0);
@@ -401,7 +416,7 @@ class TinyASRManager {
       remainingMB,
       installedBytes,
       installedLanguages,
-      autoReady: hasVad && hasLid && installedLanguages.length >= 2,
+      autoReady: hasVad && hasLid && hasFr && hasLatin,
     };
   }
 
@@ -454,12 +469,15 @@ class TinyASRManager {
         } catch {}
         finish(reject, Object.assign(new Error("Cancelled"), { name: "AbortError" }));
       };
-      const timer = setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {}
-        finish(reject, new Error("TinyASR transcription timed out"));
-      }, (MAX_SECONDS + 30) * 1000);
+      const timer = setTimeout(
+        () => {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+          finish(reject, new Error("TinyASR transcription timed out"));
+        },
+        (MAX_SECONDS + 30) * 1000
+      );
       timer.unref?.();
       signal?.addEventListener?.("abort", onAbort, { once: true });
       child.stdout.setEncoding("utf8");
@@ -728,40 +746,47 @@ class TinyASRManager {
     }
   }
 
-  async retrySession(sessionId, overrideLanguage, options = {}) {
+  async retrySession(sessionId, overrideLanguage, options = {}, { policy } = {}) {
     if (!OVERRIDE_LANGUAGES.has(overrideLanguage)) throw new Error("Invalid TinyASR language");
     if (!this.retainedSessionId || this.retainedSessionId !== sessionId) {
       throw new Error("No retained TinyASR buffer");
     }
     this._clearIdleTimer();
-    const vocabulary = this._resolveVocabulary(options.usePersonalVocabulary === true);
-    let result = await this._send(
-      {
-        cmd: "retry",
-        sessionId,
-        language: overrideLanguage,
-        vocabulary,
-      },
-      30_000
-    );
-    result = await this._maybeFallbackPaste(sessionId, result);
-    if (result.inserted) {
-      this.retainedSessionId = null;
-      await this._send({ cmd: "discard", sessionId }, 3000).catch(() => {});
+    const lease = policy ? await policy.authorize("transcription", "tinyasr") : null;
+    try {
+      if (lease && policy) policy.assertCurrent(lease);
+      const vocabulary = this._resolveVocabulary(options.usePersonalVocabulary === true);
+      let result = await this._send(
+        {
+          cmd: "retry",
+          sessionId,
+          language: overrideLanguage,
+          vocabulary,
+        },
+        30_000
+      );
+      if (lease && policy) policy.assertCurrent(lease);
+      result = await this._maybeFallbackPaste(sessionId, result);
+      if (result.inserted) {
+        this.retainedSessionId = null;
+        await this._send({ cmd: "discard", sessionId }, 3000).catch(() => {});
+      }
+      return {
+        text: result.text || "",
+        inserted: result.inserted === true,
+        method: result.method,
+        reason: result.reason,
+        detectedLanguage: result.detectedLanguage || overrideLanguage,
+        uncertain: result.uncertain === true,
+        canRetry: this.retainedSessionId === sessionId,
+        candidates: result.candidates || [],
+        decodeMs: result.decodeMs,
+        warm: result.warm === true,
+      };
+    } finally {
+      if (lease && policy) policy.release(lease);
+      this._scheduleIdleUnload();
     }
-    this._scheduleIdleUnload();
-    return {
-      text: result.text || "",
-      inserted: result.inserted === true,
-      method: result.method,
-      reason: result.reason,
-      detectedLanguage: result.detectedLanguage || overrideLanguage,
-      uncertain: false,
-      canRetry: this.retainedSessionId === sessionId,
-      candidates: result.candidates || [],
-      decodeMs: result.decodeMs,
-      warm: result.warm === true,
-    };
   }
 
   async discardSession(sessionId) {
@@ -867,7 +892,7 @@ function registerTinyASR({
 
   ipcMain.handle("tinyasr-retry", async (event, id, overrideLanguage, options = {}) => {
     if (!isFromWindow(event, windows.mainWindow) || !supported()) return null;
-    return manager.retrySession(id, overrideLanguage, options || {});
+    return manager.retrySession(id, overrideLanguage, options || {}, { policy });
   });
 
   ipcMain.handle("tinyasr-discard", async (event, id) => {

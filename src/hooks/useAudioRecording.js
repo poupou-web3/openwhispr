@@ -409,12 +409,17 @@ export const useAudioRecording = (toast, options = {}) => {
         setIsAssistantVoice(voiceAgentRequested);
         if (!(await attempt.admission) || !current()) return false;
         let tiny = manager.tinyLanguage?.();
-        if (tiny && (getManagedTranscriptionResolution() || voiceAgentRequested || translationRequested)) {
-          toast({ title: "TinyASR only supports personal, untranslated dictation.", variant: "default" });
+        if (
+          tiny &&
+          (getManagedTranscriptionResolution() || voiceAgentRequested || translationRequested)
+        ) {
+          toast({
+            title: "TinyASR only supports personal, untranslated dictation.",
+            variant: "default",
+          });
           return false;
         }
         if (
-          !tiny &&
           getSettings().useLocalWhisper &&
           !getManagedTranscriptionResolution() &&
           !voiceAgentRequested &&
@@ -424,7 +429,10 @@ export const useAudioRecording = (toast, options = {}) => {
           if (!current()) return false;
           if (resolved.kind === "tinyasr") {
             tiny = resolved.language;
+          } else if (resolved.kind === "whisper" || resolved.kind === "parakeet") {
+            tiny = null;
           } else if (resolved.kind === "none") {
+            tiny = null;
             dictationErrorGenerationRef.current += 1;
             toast({
               title: t("hooks.audioRecording.transcriptionFailed", {
@@ -1109,8 +1117,7 @@ export const useAudioRecording = (toast, options = {}) => {
           if (error.reason === "accessibility_denied" && error.transcript) {
             showDictationError({
               title: "TinyASR held your transcript",
-              description:
-                "Accessibility permission is required to insert directly into this app.",
+              description: "Accessibility permission is required to insert directly into this app.",
               transcript: error.transcript,
               code: "ACCESSIBILITY_PERMISSION_REQUIRED",
             });
@@ -1126,13 +1133,17 @@ export const useAudioRecording = (toast, options = {}) => {
             seenPacks.add(pack);
             return true;
           });
-          const detected = error.detectedLanguage ? ` (${error.detectedLanguage.toUpperCase()})` : "";
+          const detected = error.detectedLanguage
+            ? ` (${error.detectedLanguage.toUpperCase()})`
+            : "";
           const detail = typeof error.detail === "string" ? error.detail.trim() : "";
           const description =
             error.reason === "secure_field"
               ? "Dictation is blocked in secure password fields."
               : error.transcript
-                ? `The original selection changed or direct insertion was unavailable${detected}.`
+                ? error.uncertain
+                  ? `Language detection${detected} was uncertain and direct insertion was unavailable.`
+                  : `The original selection changed or direct insertion was unavailable${detected}.`
                 : error.reason === "max_duration"
                   ? "Recording exceeded the 4-minute TinyASR limit."
                   : error.reason === "mic_disconnected"
@@ -1145,7 +1156,9 @@ export const useAudioRecording = (toast, options = {}) => {
               ? overrideChoices[0]
               : null;
           showDictationError({
-            title: error.transcript ? "TinyASR held your transcript" : "TinyASR could not transcribe",
+            title: error.transcript
+              ? "TinyASR held your transcript"
+              : "TinyASR could not transcribe",
             description: retryLang
               ? `${description} Retry in ${retryLang.toUpperCase()}?`
               : description,
@@ -1164,12 +1177,25 @@ export const useAudioRecording = (toast, options = {}) => {
                       else if (retried?.text) {
                         showDictationError({
                           title: `TinyASR (${retryLang.toUpperCase()}) held your transcript`,
-                          description: "Copy or insert manually from the preview.",
+                          description: retried.uncertain
+                            ? "Language detection was still uncertain. Copy or insert manually from the preview."
+                            : "Copy or insert manually from the preview.",
                           transcript: retried.text,
                           offerTranscript: true,
                           retryable: false,
                         });
                       }
+                    } catch (retryError) {
+                      logger.warn("TinyASR retry failed", { error: retryError?.message }, "audio");
+                      showDictationError({
+                        title: `TinyASR (${retryLang.toUpperCase()}) retry failed`,
+                        description:
+                          retryError?.message ||
+                          "Copy or insert the original transcript manually from the preview.",
+                        transcript: error.transcript,
+                        offerTranscript: Boolean(error.transcript),
+                        retryable: false,
+                      });
                     } finally {
                       void audioManagerRef.current.discardTiny(error.sessionId).catch(() => {});
                     }

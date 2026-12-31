@@ -109,6 +109,7 @@ test("streaming stop returns 'empty' for zero samples and null when worklet drop
   capped.attach({ id: "mic" });
   await new Promise((r) => setImmediate(r));
   capped.streamTo(() => {});
-  nodes[0].reply(Int16Array.from([1, 2, 3, 4, 5]).buffer);
-  assert.equal(await capped.stop(), null);
+  nodes[0].reply(Int16Array.from([1, 2, 3, 4]).buffer);
+  nodes[0].reply(Int16Array.from([5]).buffer);
+  assert.equal(await capped.stop(), "partial");
 });

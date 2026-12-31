@@ -300,6 +300,7 @@ export function buildTinyASRSelectionRow(languages: TinyASRLanguage[]): LocalSet
   const hasFr = resolved.includes("fr");
   const hasEn = resolved.includes("en");
   const hasEs = resolved.includes("es");
+  const needsAuto = hasFr && (hasEn || hasEs);
   const downloads: LocalSetupDownload[] = [];
   if (hasFr) {
     downloads.push({ kind: "tinyasr", id: "fr", bytes: TINY_ASR_ONBOARDING_BYTES });
@@ -311,13 +312,13 @@ export function buildTinyASRSelectionRow(languages: TinyASRLanguage[]): LocalSet
       bytes: hasFr ? TINY_ASR_PACK_BYTES : TINY_ASR_ONBOARDING_BYTES,
     });
   }
-  if (resolved.length >= 2) {
+  if (needsAuto) {
     downloads.push({ kind: "tinyasr", id: "auto", bytes: TINY_ASR_LID_BYTES });
   }
   const [primary, ...extraDownloads] = downloads;
   return {
     id: "dictation",
-    modelId: resolved.length >= 2 ? "tinyasr-auto" : `tinyasr-${resolved[0]}`,
+    modelId: needsAuto ? "tinyasr-auto" : `tinyasr-${primary.id}`,
     modelName:
       resolved.length === 1
         ? "Telegram TinyASR"

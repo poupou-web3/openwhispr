@@ -116,7 +116,8 @@ struct TinyASRModels {
       remainingMB[language] = missing.reduce(0.0) { $0 + $1.downloadMB }
     }
     let installed = installedLanguages()
-    let autoReady = present(.vad) && present(.lid) && installed.count >= 2
+    let distinctPacks = Set(installed.compactMap { try? Self.pack($0) })
+    let autoReady = present(.vad) && present(.lid) && distinctPacks.count >= 2
     return DetailedStatus(
       remainingMB: remainingMB,
       remainingBytes: remainingBytes,
@@ -149,7 +150,8 @@ struct TinyASRModels {
     }
     let pack = try Self.pack(language)
     if present(pack) { try FileManager.default.removeItem(at: url(pack)) }
-    if installedLanguages().count < 2 && present(.lid) {
+    let remainingPacks = Set(installedLanguages().compactMap { try? Self.pack($0) })
+    if remainingPacks.count < 2 && present(.lid) {
       try FileManager.default.removeItem(at: url(.lid))
     }
     if !present(.french) && !present(.latin) && present(.vad) {

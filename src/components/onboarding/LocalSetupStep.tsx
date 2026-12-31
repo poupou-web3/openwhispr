@@ -405,7 +405,16 @@ export function LocalSetupStep({
 }): ReactElement {
   const { t, i18n } = useTranslation();
   const { space, settled: spaceSettled } = useLocalSetupSpace();
-  const dictationOptions = useMemo(() => plan.dictationOptions ?? [], [plan.dictationOptions]);
+  const [onDisk, setOnDisk] = useState<string[]>([]);
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const [tinyASRAvailable, setTinyASRAvailable] = useState(true);
+  const dictationOptions = useMemo(
+    () =>
+      (plan.dictationOptions ?? []).filter(
+        (option) => !inventoryLoaded || tinyASRAvailable || option.download.kind !== "tinyasr"
+      ),
+    [plan.dictationOptions, inventoryLoaded, tinyASRAvailable]
+  );
   const defaultDictationId =
     dictationOptions[0]?.modelId ?? plan.rows.find((row) => row.id === "dictation")?.modelId ?? "";
   const [selectedDictationIds, setSelectedDictationIds] = useState<string[]>(() =>
@@ -422,36 +431,6 @@ export function LocalSetupStep({
   // The fit at the moment Download was pressed: later space reads don't move it.
   const [frozenFit, setFrozenFit] = useState<Fit | null>(null);
   const [startedDictation, setStartedDictation] = useState<LocalSetupRow | null>(null);
-  // What the inventory found on disk. It arrives through the downloads hook, which
-  // itself needs the fitted switches, so it is copied here (see below the hook).
-  const [onDisk, setOnDisk] = useState<string[]>([]);
-  const [inventoryLoaded, setInventoryLoaded] = useState(false);
-
-  const toggleDictationOption = (modelId: string): void => {
-    if (downloads.started) return;
-    setSelectedDictationIds((prev) => {
-      const activeIds = prev.filter((id) => dictationOptions.some((opt) => opt.modelId === id));
-      const base = activeIds.length > 0 ? activeIds : defaultDictationId ? [defaultDictationId] : [];
-      if (base.includes(modelId)) {
-        return base.length > 1 ? base.filter((id) => id !== modelId) : base;
-      }
-      return [...base, modelId];
-    });
-  };
-
-  const toggleTinyLang = (code: TinyASRLanguage, tinyOptionId: string): void => {
-    if (downloads.started) return;
-    setTinyLangs((prev) => {
-      if (prev.includes(code)) {
-        return prev.length > 1 ? prev.filter((item) => item !== code) : prev;
-      }
-      const next = new Set([...prev, code]);
-      return TINY_ASR_LANG_OPTIONS.filter((item) => next.has(item));
-    });
-    setSelectedDictationIds((prev) =>
-      prev.includes(tinyOptionId) ? prev : [...prev, tinyOptionId]
-    );
-  };
 
   const resolveOption = (option: LocalSetupRow): LocalSetupRow =>
     option.download.kind === "tinyasr" && option.label !== "unavailable"
@@ -510,6 +489,9 @@ export function LocalSetupStep({
   // inventory, before anything is committed, so the fit never shows stale rows.
   if (downloads.onDisk !== onDisk) setOnDisk(downloads.onDisk);
   if (downloads.inventoryLoaded !== inventoryLoaded) setInventoryLoaded(downloads.inventoryLoaded);
+  if (downloads.tinyASRAvailable !== tinyASRAvailable) {
+    setTinyASRAvailable(downloads.tinyASRAvailable);
+  }
   const queue = useMemo(() => enabledDownloads(activePlan, switches), [activePlan, switches]);
   const onMac = activePlan.profile.platform === "darwin";
 
@@ -550,6 +532,44 @@ export function LocalSetupStep({
             : fit.state === "noSpace" || fit.state === "overflow"
               ? "noSpace"
               : "download";
+
+  const chooserLocked = downloads.started && phase !== "failed";
+
+  const unlockFailedChooser = (): void => {
+    if (!downloads.started || phase !== "failed") return;
+    setFrozenFit(null);
+    setStartedDictation(null);
+    downloads.reset();
+  };
+
+  const toggleDictationOption = (modelId: string): void => {
+    if (chooserLocked) return;
+    unlockFailedChooser();
+    setSelectedDictationIds((prev) => {
+      const activeIds = prev.filter((id) => dictationOptions.some((opt) => opt.modelId === id));
+      const base =
+        activeIds.length > 0 ? activeIds : defaultDictationId ? [defaultDictationId] : [];
+      if (base.includes(modelId)) {
+        return base.length > 1 ? base.filter((id) => id !== modelId) : base;
+      }
+      return [...base, modelId];
+    });
+  };
+
+  const toggleTinyLang = (code: TinyASRLanguage, tinyOptionId: string): void => {
+    if (chooserLocked) return;
+    unlockFailedChooser();
+    setTinyLangs((prev) => {
+      if (prev.includes(code)) {
+        return prev.length > 1 ? prev.filter((item) => item !== code) : prev;
+      }
+      const next = new Set([...prev, code]);
+      return TINY_ASR_LANG_OPTIONS.filter((item) => next.has(item));
+    });
+    setSelectedDictationIds((prev) =>
+      prev.includes(tinyOptionId) ? prev : [...prev, tinyOptionId]
+    );
+  };
 
   const toggle = (id: keyof LocalSetupSwitches): void => {
     if (downloads.started) return;
@@ -658,7 +678,7 @@ export function LocalSetupStep({
                     type="button"
                     role="checkbox"
                     aria-checked={isSelected}
-                    disabled={downloads.started}
+                    disabled={chooserLocked}
                     data-dictation-option={option.modelId}
                     onClick={() => toggleDictationOption(option.modelId)}
                     className="flex w-full cursor-pointer items-center gap-2.5 px-2.5 py-2 text-start disabled:cursor-default disabled:opacity-75"
@@ -702,7 +722,7 @@ export function LocalSetupStep({
                           <button
                             key={code}
                             type="button"
-                            disabled={downloads.started}
+                            disabled={chooserLocked}
                             data-tinyasr-lang={code}
                             aria-pressed={langActive}
                             onClick={() => toggleTinyLang(code, option.modelId)}
@@ -717,14 +737,15 @@ export function LocalSetupStep({
                           </button>
                         );
                       })}
-                      {tinyLangs.length >= 2 && (
-                        <span
-                          data-tinyasr-auto-badge=""
-                          className="ms-1 rounded-full bg-[var(--onboarding-surface-tertiary)] px-2 py-0.5 text-[10px] font-medium text-[var(--onboarding-text-secondary)]"
-                        >
-                          Auto (TinyLID)
-                        </span>
-                      )}
+                      {tinyLangs.includes("fr") &&
+                        (tinyLangs.includes("en") || tinyLangs.includes("es")) && (
+                          <span
+                            data-tinyasr-auto-badge=""
+                            className="ms-1 rounded-full bg-[var(--onboarding-surface-tertiary)] px-2 py-0.5 text-[10px] font-medium text-[var(--onboarding-text-secondary)]"
+                          >
+                            Auto (TinyLID)
+                          </span>
+                        )}
                     </div>
                   )}
                 </div>

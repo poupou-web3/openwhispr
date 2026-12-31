@@ -108,16 +108,17 @@ struct TinyASRCoreTests {
 
     try Data("lid".utf8).write(to: store.url(.lid))
     let latinWithLid = store.detailedStatus()
-    expectBool(latinWithLid.autoReady, true, "EN+ES + LID is autoReady")
+    expectBool(latinWithLid.autoReady, false, "EN+ES share one pack so LID alone is not autoReady")
 
     try Data("french".utf8).write(to: store.url(.french))
     let all = store.detailedStatus()
     expect(all.installedLanguages.joined(separator: ","), "fr,en,es", "all languages installed")
+    expectBool(all.autoReady, true, "FR + EN/ES (2 distinct packs) + LID is autoReady")
 
     // Removing EN removes the shared latin pack; only FR remains so LID must be cleaned up.
     try store.remove("en")
     expectBool(store.present(.latin), false, "latin pack deleted")
-    expectBool(store.present(.lid), false, "LID cleaned up when < 2 languages remain")
+    expectBool(store.present(.lid), false, "LID cleaned up when < 2 distinct packs remain")
     expectBool(store.present(.vad), true, "VAD kept while FR remains")
 
     // Removing FR cleans up VAD too.

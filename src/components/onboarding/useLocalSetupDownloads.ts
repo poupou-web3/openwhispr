@@ -78,12 +78,18 @@ type Downloaders = Record<
 >;
 
 /** Keys (localSetupItemKey) of every model, and the graphics pack, already on disk. */
-export async function readLocalSetupInventory(packId: string | undefined): Promise<string[]> {
+export async function readLocalSetupInventoryWithMeta(packId: string | undefined): Promise<{
+  onDisk: string[];
+  tinyASRAvailable: boolean;
+}> {
   const [{ whisper, parakeet, llm }, pack, tinyStatus] = await Promise.all([
     readLocalModelInventory(),
     packId ? window.electronAPI?.getLlamaVulkanStatus?.().catch(() => undefined) : undefined,
-    window.electronAPI?.tinyASRManage?.("status", "fr").catch(() => undefined),
+    typeof window.electronAPI?.tinyASRManage === "function"
+      ? window.electronAPI.tinyASRManage("status", "fr").catch(() => undefined)
+      : Promise.resolve(undefined),
   ]);
+  const tinyASRAvailable = Boolean(tinyStatus && tinyStatus.remainingMB);
   const keys: string[] = [];
   for (const lang of ["fr", "en", "es", "auto"] as const) {
     if (tinyStatus?.remainingMB && (tinyStatus.remainingMB[lang] ?? 1) === 0) {
@@ -102,7 +108,11 @@ export async function readLocalSetupInventory(packId: string | undefined): Promi
   if (packId && pack?.downloaded) {
     keys.push(localSetupItemKey({ kind: "llamaVulkan", id: packId }));
   }
-  return keys;
+  return { onDisk: keys, tinyASRAvailable };
+}
+
+export async function readLocalSetupInventory(packId: string | undefined): Promise<string[]> {
+  return (await readLocalSetupInventoryWithMeta(packId)).onDisk;
 }
 
 function warnPackFailed(error: string | undefined): void {
@@ -123,7 +133,8 @@ async function downloadItem(item: LocalSetupDownload, downloaders: Downloaders):
   if (item.kind === "tinyasr") {
     const result = await window.electronAPI?.tinyASRManage?.("install", item.id);
     return Boolean(
-      result && (result.ok === true || (result.remainingMB && (result.remainingMB[item.id] ?? 1) === 0))
+      result &&
+      (result.ok === true || (result.remainingMB && (result.remainingMB[item.id] ?? 1) === 0))
     );
   }
   return downloaders[item.kind].downloadModel(item.id);
@@ -148,7 +159,8 @@ export async function downloadInBackground(
   if (item.kind === "tinyasr") {
     const result = await api?.tinyASRManage?.("install", item.id);
     return Boolean(
-      result && (result.ok === true || (result.remainingMB && (result.remainingMB[item.id] ?? 1) === 0))
+      result &&
+      (result.ok === true || (result.remainingMB && (result.remainingMB[item.id] ?? 1) === 0))
     );
   }
   const result =
@@ -195,8 +207,11 @@ export function useLocalSetupDownloads(
   onDisk: string[];
   /** False until the first inventory read has answered. */
   inventoryLoaded: boolean;
+  /** False once inventory confirms tinyasr-helper is unavailable on this build. */
+  tinyASRAvailable: boolean;
   start: () => void;
   retry: (rowId: LocalSetupRowId) => void;
+  reset: () => void;
   handOff: () => LocalSetupHandOff;
 } {
   const whisper = useModelDownload({ modelType: "whisper", showErrorDialog: false });
@@ -219,11 +234,13 @@ export function useLocalSetupDownloads(
 
   const packId = plan.graphicsPack?.id;
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const [tinyASRAvailable, setTinyASRAvailable] = useState(true);
   useEffect(() => {
     let disposed = false;
-    void readLocalSetupInventory(packId).then((onDisk) => {
+    void readLocalSetupInventoryWithMeta(packId).then(({ onDisk, tinyASRAvailable: available }) => {
       if (disposed) return;
       dispatch({ type: "inventory", onDisk });
+      setTinyASRAvailable(available);
       setInventoryLoaded(true);
     });
     return () => {
@@ -390,6 +407,22 @@ export function useLocalSetupDownloads(
 
   const start = useCallback(() => dispatch({ type: "start" }), []);
   const retry = useCallback((rowId: LocalSetupRowId) => dispatch({ type: "retry", rowId }), []);
+  const reset = useCallback(() => {
+    const running = runningRef.current;
+    runningRef.current = null;
+    unsettledRunRef.current = null;
+    joinedRunRef.current = null;
+    setUnsettledRun(null);
+    if (running) {
+      releaseLocalSetupDownload(running.item);
+      if (running.item.kind === "llamaVulkan") {
+        void window.electronAPI?.cancelLlamaVulkanDownload?.();
+      } else if (running.item.kind !== "tinyasr") {
+        void downloadersRef.current[running.item.kind].cancelDownload(running.item.id);
+      }
+    }
+    dispatch({ type: "reset" });
+  }, []);
 
   const handOff = useCallback((): LocalSetupHandOff => {
     const current = stateRef.current;
@@ -444,8 +477,10 @@ export function useLocalSetupDownloads(
     allDone: allEnabledDone(state),
     onDisk: state.onDisk,
     inventoryLoaded,
+    tinyASRAvailable,
     start,
     retry,
+    reset,
     handOff,
   };
 }

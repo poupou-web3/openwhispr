@@ -2,6 +2,35 @@
 # Fetch only the runtime source, never the upstream repository's bundled weights.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+cmd="${1:-mac}"
+shift || true
+target_arch="${TARGET_ARCH:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --arch)
+      target_arch="${2:-}"
+      shift 2
+      ;;
+    --arch=*)
+      target_arch="${1#--arch=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [[ "$cmd" == "mac" ]]; then
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "[tinyasr] Skipping (macOS arm64 only)"
+    exit 0
+  fi
+  resolved_arch="${target_arch:-$(uname -m)}"
+  if [[ "$resolved_arch" != "arm64" && "$resolved_arch" != "aarch64" ]]; then
+    echo "[tinyasr] Skipping for arch '$resolved_arch' (macOS arm64 only)"
+    exit 0
+  fi
+fi
 rev=c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 root="$PWD/.tinyasr"
 runtime="$root/runtime"
@@ -20,10 +49,13 @@ mkdir -p "$root/headers"
 cp "$runtime/include/tinyasr.h" "$runtime/include/tinylid.h" "$root/headers/"
 echo 'module CTinyASR { header "tinyasr.h" header "tinylid.h" export * }' > "$root/headers/module.modulemap"
 build() {
-  cargo build --manifest-path "$runtime/Cargo.toml" --target-dir "$root/target" \
-    --offline --release --features c-api --target "$1"
+  if ! cargo build --manifest-path "$runtime/Cargo.toml" --target-dir "$root/target" \
+    --offline --release --features c-api --target "$1"; then
+    cargo build --manifest-path "$runtime/Cargo.toml" --target-dir "$root/target" \
+      --release --features c-api --target "$1"
+  fi
 }
-case "${1:-mac}" in
+case "$cmd" in
   mac)
     target=aarch64-apple-darwin
     build "$target"

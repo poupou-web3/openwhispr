@@ -167,9 +167,11 @@ export class PcmTap {
     const sessionId = this._hasSession ? this._sessionId : null;
     const streaming = !!this._sink;
     this.close();
-    if (!flushed || dropped) return null;
-    if (streaming) return total === 0 ? "empty" : true;
-    if (!covered || total === 0) return null;
+    if (streaming) {
+      if (total > 0) return flushed && !dropped ? true : "partial";
+      return flushed && !dropped ? "empty" : null;
+    }
+    if (!flushed || dropped || !covered || total === 0) return null;
     const wav = buildWav(concatInt16Chunks(chunks, total), SAMPLE_RATE);
     if (sessionId) wav.sessionId = sessionId;
     return wav;

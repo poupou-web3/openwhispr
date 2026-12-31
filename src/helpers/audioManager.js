@@ -2138,12 +2138,14 @@ class AudioManager {
 
   tinyLanguage() {
     return getSettings().useLocalWhisper && typeof localStorage !== "undefined"
-      ? localStorage.getItem("tinyASRLanguage") : null;
+      ? localStorage.getItem("tinyASRLanguage")
+      : null;
   }
 
   tinyUsePersonalVocab() {
-    return typeof localStorage !== "undefined" &&
-      localStorage.getItem("tinyASRUsePersonalVocab") === "1";
+    return (
+      typeof localStorage !== "undefined" && localStorage.getItem("tinyASRUsePersonalVocab") === "1"
+    );
   }
 
   async retryTiny(sessionId, language) {
@@ -2159,7 +2161,8 @@ class AudioManager {
   }
 
   async startTiny(language, sameOwner) {
-    if (this._disposed || this.isRecording || this.isProcessing || this._tiny || !sameOwner()) return false;
+    if (this._disposed || this.isRecording || this.isProcessing || this._tiny || !sameOwner())
+      return false;
     const id = crypto.randomUUID();
     const api = window.electronAPI;
     const take = { id, sameOwner };
@@ -2211,7 +2214,13 @@ class AudioManager {
         take.prepared.startedAt = Date.now();
       }
       const startedOk = await started;
-      if (!startedOk || !take.prepared?.pcmTap || this._tiny !== take || !sameOwner() || this._disposed) {
+      if (
+        !startedOk ||
+        !take.prepared?.pcmTap ||
+        this._tiny !== take ||
+        !sameOwner() ||
+        this._disposed
+      ) {
         throw new Error(startError || "Unable to start TinyASR");
       }
       const { stream, pcmTap } = take.prepared;
@@ -2284,7 +2293,9 @@ class AudioManager {
         this.onNoAudio?.();
         return;
       }
-      if (!tapResult) {
+      if (tapResult === "partial") {
+        logger.warn("TinyASR PCM flush incomplete; finalizing streamed audio", {}, "audio");
+      } else if (!tapResult) {
         logger.warn("TinyASR PCM capture dropped or timed out flushing", {}, "audio");
         return this._cancelTiny(true, {
           reason: "capture_dropped",
@@ -2295,7 +2306,11 @@ class AudioManager {
       if (this._tiny !== take) return;
       this._tiny = null;
       this.isProcessing = false;
-      this.onStateChange?.({ isRecording: false, isProcessing: false, micCaptureStatus: "inactive" });
+      this.onStateChange?.({
+        isRecording: false,
+        isProcessing: false,
+        micCaptureStatus: "inactive",
+      });
       if (!result?.inserted && take.sameOwner()) {
         if (
           result &&

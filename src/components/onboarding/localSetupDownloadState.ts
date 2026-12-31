@@ -38,7 +38,8 @@ export type LocalSetupDownloadEvent =
   | { type: "installing"; run: number }
   | { type: "complete"; run: number }
   | { type: "fail"; run: number }
-  | { type: "retry"; rowId: LocalSetupRowId };
+  | { type: "retry"; rowId: LocalSetupRowId }
+  | { type: "reset" };
 
 /** Still on its way: waiting its turn, downloading or unpacking. */
 export function isQueued(status: RowStatus): boolean {
@@ -202,6 +203,14 @@ export function reduce(
       queue.splice(1, 0, event.rowId);
       return { ...reset, queue };
     }
+    case "reset":
+      return createLocalSetupDownloadState(
+        state.rows.map(({ rowId, items }) => ({
+          rowId,
+          items: items.map(({ kind, id, bytes }) => ({ kind, id, bytes })),
+        })),
+        state.onDisk
+      );
   }
 }
 

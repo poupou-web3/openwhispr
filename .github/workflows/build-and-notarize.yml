@@ -564,6 +564,10 @@ jobs:
       - name: Compile parakeet-coreml binary
         run: npm run compile:parakeet-coreml -- --arch ${{ matrix.arch }}
 
+      - name: Compile tinyasr-helper binary
+        if: matrix.arch == 'arm64'
+        run: npm run compile:tinyasr -- --arch ${{ matrix.arch }}
+
       - name: Download whisper.cpp binaries
         run: node scripts/download-whisper-cpp.js --current --platform darwin --arch ${{ matrix.arch }}
         env:
