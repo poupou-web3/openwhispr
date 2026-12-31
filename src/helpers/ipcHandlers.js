@@ -7318,6 +7318,8 @@ class IPCHandlers {
       clipboardManager: this.clipboardManager,
       powerMonitor,
       databaseManager: this.databaseManager,
+      textEditMonitor: this.textEditMonitor,
+      ownPid: process.pid,
     });
     require("./providerHttpProxy").registerProviderHttpProxy({
       ipcMain,

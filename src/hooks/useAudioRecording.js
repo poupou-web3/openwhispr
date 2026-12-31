@@ -468,6 +468,12 @@ export const useAudioRecording = (toast, options = {}) => {
           .finally(() => reportManagerLifecycle(manager, attempt));
 
         if (tiny) {
+          try {
+            await window.electronAPI.captureDictationTarget?.();
+          } catch (error) {
+            logger.warn("Failed to refresh dictation target", { error: error?.message });
+          }
+          if (!current()) return false;
           const started = await manager.startTiny(tiny, attempt.sameOwner);
           if (!started) return false;
           if (!current()) {

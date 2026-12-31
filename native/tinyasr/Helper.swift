@@ -7,12 +7,16 @@ import Foundation
 // Never uses the clipboard, synthetic keystrokes, app activation, or blind retries.
 private struct Destination {
   let pid: pid_t
+  let ownPid: pid_t?
+  let window: AXUIElement?
   let windowTitle: String?
   let field: AXUIElement?
   let range: CFRange?
   let length: Int?
   let isSecure: Bool
   let axWritable: Bool
+  let isWeb: Bool
+  let axTrusted: Bool
 
   private static func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -20,66 +24,124 @@ private struct Destination {
     return value
   }
 
-  private static func readWindowTitle(for element: AXUIElement) -> String? {
-    if let win = read(element, kAXWindowAttribute), CFGetTypeID(win) == AXUIElementGetTypeID() {
-      return read(win as! AXUIElement, kAXTitleAttribute) as? String
-    }
-    return nil
+  private static func readSelectedRange(for element: AXUIElement) -> CFRange? {
+    guard let value = read(element, kAXSelectedTextRangeAttribute),
+      CFGetTypeID(value) == AXValueGetTypeID()
+    else { return nil }
+    var parsed = CFRange()
+    return AXValueGetValue(value as! AXValue, .cfRange, &parsed) ? parsed : nil
   }
 
-  private static func readFocusedWindowTitle(pid: pid_t) -> String? {
+  private static func readWindow(for element: AXUIElement) -> AXUIElement? {
+    guard let win = read(element, kAXWindowAttribute),
+      CFGetTypeID(win) == AXUIElementGetTypeID()
+    else { return nil }
+    return (win as! AXUIElement)
+  }
+
+  private static func readFocusedWindow(pid: pid_t) -> AXUIElement? {
     let app = AXUIElementCreateApplication(pid)
-    if let win = read(app, kAXFocusedWindowAttribute), CFGetTypeID(win) == AXUIElementGetTypeID() {
-      return read(win as! AXUIElement, kAXTitleAttribute) as? String
-    }
-    return nil
+    guard let win = read(app, kAXFocusedWindowAttribute),
+      CFGetTypeID(win) == AXUIElementGetTypeID()
+    else { return nil }
+    return (win as! AXUIElement)
   }
 
-  static func current() -> Destination? {
+  private static func readTitle(for window: AXUIElement?) -> String? {
+    guard let window else { return nil }
+    return read(window, kAXTitleAttribute) as? String
+  }
+
+  private static func isWebElement(_ element: AXUIElement) -> Bool {
+    if read(element, "AXDOMIdentifier") != nil || read(element, "AXDOMClassList") != nil {
+      return true
+    }
+    var current: AXUIElement? = element
+    for _ in 0..<8 {
+      guard let el = current else { break }
+      if (read(el, kAXRoleAttribute) as? String) == "AXWebArea" {
+        return true
+      }
+      if let parent = read(el, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() {
+        current = (parent as! AXUIElement)
+      } else {
+        break
+      }
+    }
+    return false
+  }
+
+  private static func isEditableElement(_ element: AXUIElement, axWritable: Bool) -> Bool {
+    if axWritable { return true }
+    guard let role = read(element, kAXRoleAttribute) as? String else { return false }
+    return role == "AXTextField" || role == "AXTextArea" || role == "AXComboBox" || role == "AXSearchField"
+  }
+
+  static func current(excludingPid: pid_t? = nil, fallbackPid: pid_t? = nil) -> Destination? {
     if IsSecureEventInputEnabled() { return nil }
-    guard AXIsProcessTrusted() else { return nil }
-    if let target = read(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+    let axTrusted = AXIsProcessTrusted()
+    if axTrusted,
+      let target = read(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
       CFGetTypeID(target) == AXUIElementGetTypeID()
     {
       let field = target as! AXUIElement
       var pid: pid_t = 0
-      guard AXUIElementGetPid(field, &pid) == .success, pid > 0 else { return nil }
-      let subrole = read(field, kAXSubroleAttribute) as? String
-      let isSecure = subrole == kAXSecureTextFieldSubrole
-      let length = read(field, kAXNumberOfCharactersAttribute) as? Int
-      var range: CFRange?
-      if let value = read(field, kAXSelectedTextRangeAttribute), CFGetTypeID(value) == AXValueGetTypeID() {
-        var parsed = CFRange()
-        if AXValueGetValue(value as! AXValue, .cfRange, &parsed) {
-          range = parsed
+      if AXUIElementGetPid(field, &pid) == .success, pid > 0 {
+        let subrole = read(field, kAXSubroleAttribute) as? String
+        let isSecure = subrole == kAXSecureTextFieldSubrole
+        let length = read(field, kAXNumberOfCharactersAttribute) as? Int
+        let range = readSelectedRange(for: field)
+        var settable = DarwinBoolean(false)
+        let axWritable = !isSecure &&
+          AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success &&
+          settable.boolValue
+        let isWeb = isWebElement(field)
+        let skipOwnOverlay = pid == excludingPid &&
+          !isEditableElement(field, axWritable: axWritable) &&
+          (fallbackPid.map { $0 > 0 && $0 != excludingPid } ?? false)
+        if !skipOwnOverlay {
+          let window = readWindow(for: field)
+          return Destination(
+            pid: pid,
+            ownPid: excludingPid,
+            window: window,
+            windowTitle: readTitle(for: window),
+            field: field,
+            range: range,
+            length: length,
+            isSecure: isSecure,
+            axWritable: axWritable,
+            isWeb: isWeb,
+            axTrusted: true
+          )
         }
       }
-      var settable = DarwinBoolean(false)
-      let axWritable = !isSecure &&
-        AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success &&
-        settable.boolValue
-      return Destination(
-        pid: pid,
-        windowTitle: readWindowTitle(for: field),
-        field: field,
-        range: range,
-        length: length,
-        isSecure: isSecure,
-        axWritable: axWritable
-      )
     }
-    if Self.isFocusedFieldSecure() { return nil }
-    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else {
+    if axTrusted && Self.isFocusedFieldSecure() { return nil }
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let pid: pid_t
+    if let frontPid, frontPid > 0, frontPid != excludingPid {
+      pid = frontPid
+    } else if let fb = fallbackPid, fb > 0, fb != excludingPid {
+      pid = fb
+    } else if let frontPid, frontPid > 0 {
+      pid = frontPid
+    } else {
       return nil
     }
+    let window = axTrusted ? readFocusedWindow(pid: pid) : nil
     return Destination(
       pid: pid,
-      windowTitle: readFocusedWindowTitle(pid: pid),
+      ownPid: excludingPid,
+      window: window,
+      windowTitle: readTitle(for: window),
       field: nil,
       range: nil,
       length: nil,
       isSecure: false,
-      axWritable: false
+      axWritable: false,
+      isWeb: false,
+      axTrusted: axTrusted
     )
   }
 
@@ -93,50 +155,74 @@ private struct Destination {
     return (read(field, kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole
   }
 
-  func validateNow() -> (ok: Bool, reason: String?) {
+  func validateNow(allowOverlayFocus: Bool = false) -> (ok: Bool, reason: String?) {
     if isSecure || IsSecureEventInputEnabled() || Self.isFocusedFieldSecure() {
       return (false, "secure_field")
     }
-    guard AXIsProcessTrusted() else { return (false, "accessibility_denied") }
-    if let field {
-      guard let now = Self.current() else {
-        return (false, Self.isFocusedFieldSecure() ? "secure_field" : "target_changed")
+    let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    if frontPid != pid {
+      if allowOverlayFocus, let ownPid, frontPid == ownPid {
+        return (false, "overlay_focused")
       }
-      if now.isSecure { return (false, "secure_field") }
-      guard now.pid == pid, now.windowTitle == windowTitle, let nowField = now.field,
-        CFEqual(field, nowField)
-      else {
-        return (false, "target_changed")
-      }
-      if let expectedLength = length, now.length != expectedLength {
-        return (false, "target_changed")
-      }
-      if let expectedRange = range {
-        guard let currentRange = now.range,
-          currentRange.location == expectedRange.location,
-          currentRange.length == expectedRange.length
-        else { return (false, "target_changed") }
-      }
-      return (true, nil)
-    }
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      Self.readFocusedWindowTitle(pid: pid) == windowTitle
-    else {
       return (false, "target_changed")
+    }
+    if AXIsProcessTrusted() {
+      let nowWindow = Self.readFocusedWindow(pid: pid)
+      let nowTitle = Self.readTitle(for: nowWindow)
+      if let expectedWin = window, let nowWin = nowWindow {
+        if !CFEqual(expectedWin, nowWin) {
+          return (false, "target_changed")
+        }
+      } else if let expectedTitle = windowTitle, let nowTitle, expectedTitle != nowTitle {
+        return (false, "target_changed")
+      }
+      if let field, !isWeb,
+        let target = Self.read(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute),
+        CFGetTypeID(target) == AXUIElementGetTypeID()
+      {
+        let nowField = target as! AXUIElement
+        if !CFEqual(field, nowField) {
+          return (false, "target_changed")
+        }
+        if let expectedLength = length,
+          let nowLen = Self.read(nowField, kAXNumberOfCharactersAttribute) as? Int,
+          nowLen != expectedLength
+        {
+          return (false, "target_changed")
+        }
+        if let expectedRange = range,
+          let nowRange = Self.readSelectedRange(for: nowField),
+          (nowRange.location != expectedRange.location || nowRange.length != expectedRange.length)
+        {
+          return (false, "target_changed")
+        }
+      }
     }
     return (true, nil)
   }
 
   func deliver(_ text: String) -> (inserted: Bool, method: String?, fallbackAllowed: Bool, reason: String?) {
     guard !text.isEmpty else { return (false, nil, false, "empty") }
-    let check = validateNow()
-    guard check.ok else { return (false, nil, false, check.reason) }
-    if let field, axWritable, range != nil, length != nil {
+    let check = validateNow(allowOverlayFocus: true)
+    if !check.ok {
+      if check.reason == "overlay_focused" {
+        return (false, nil, true, "overlay_focused")
+      }
+      return (false, nil, false, check.reason)
+    }
+    if let field, !isWeb, axWritable, range != nil, length != nil {
+      let beforeLen = Self.read(field, kAXNumberOfCharactersAttribute) as? Int
+      let beforeRange = Self.readSelectedRange(for: field)
       if AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+        let afterLen = Self.read(field, kAXNumberOfCharactersAttribute) as? Int
+        let expectedDelta = text.utf16.count - (beforeRange?.length ?? 0)
+        if let beforeLen, let afterLen, expectedDelta != 0, afterLen == beforeLen {
+          return (false, nil, true, "ax_noop")
+        }
         return (true, "ax", false, nil)
       }
     }
-    return (false, nil, true, "ax_unsupported")
+    return (false, nil, true, axTrusted ? "ax_unsupported" : "ax_untrusted")
   }
 }
 
@@ -428,7 +514,9 @@ struct Helper {
           clearRetained()
           let vocab = request["vocabulary"] as? [String] ?? []
           let retainForRetry = request["retainForRetry"] as? Bool ?? true
-          let destination = Destination.current()
+          let ownPid = (request["ownPid"] as? NSNumber)?.int32Value
+          let fallbackPid = (request["fallbackTargetPid"] as? NSNumber)?.int32Value
+          let destination = Destination.current(excludingPid: ownPid, fallbackPid: fallbackPid)
           let t0 = DispatchTime.now().uptimeNanoseconds
           let controller = try TinyASRSessionController(
             store: store,
@@ -525,7 +613,7 @@ struct Helper {
             response["reason"] = "no_target"
             break
           }
-          let check = dest.validateNow()
+          let check = dest.validateNow(allowOverlayFocus: false)
           response["ok"] = check.ok
           if let reason = check.reason { response["reason"] = reason }
 

@@ -516,3 +516,190 @@ test("_maybeFallbackPaste maps accessibility errors to accessibility_denied whil
   assert.equal(res2.reason, "accessibility_denied");
   manager.dispose();
 });
+
+test("startSession sends ownPid and fallbackTargetPid from textEditMonitor", async () => {
+  const { spawnProcess, spawns } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "cancel") return { ok: true };
+    return { ok: true };
+  });
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    textEditMonitor: { lastTargetPid: 4242 },
+    ownPid: 9999,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("pid-1", "fr");
+  assert.equal(spawns[0].commands[0].ownPid, 9999);
+  assert.equal(spawns[0].commands[0].fallbackTargetPid, 4242);
+  await manager.finishSession("pid-1", false);
+  manager.dispose();
+});
+
+test("_maybeFallbackPaste reactivates targetPid on overlay_focused and validates before pasting", async () => {
+  const events = [];
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "finish") {
+      return {
+        ok: true,
+        text: "Je serai là.",
+        inserted: false,
+        fallbackAllowed: true,
+        reason: "overlay_focused",
+        targetPid: 5555,
+        detectedLanguage: "fr",
+        uncertain: false,
+        canRetry: false,
+        candidates: ["fr"],
+      };
+    }
+    if (msg.cmd === "validate") {
+      events.push("validate");
+      return { ok: true };
+    }
+    if (msg.cmd === "discard") return { ok: true };
+    return { ok: true };
+  });
+  const textEditMonitor = {
+    lastTargetPid: 5555,
+    activatePid: async (pid) => {
+      events.push(`activate:${pid}`);
+      return true;
+    },
+  };
+  const clipboardManager = {
+    pasteText: async (text, opts) => {
+      events.push(`paste:${text}`);
+      const valid = await opts.validateTarget();
+      assert.equal(valid, true);
+      return { pasted: true };
+    },
+  };
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    clipboardManager,
+    textEditMonitor,
+    ownPid: 9999,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("overlay-1", "fr");
+  const res = await manager.finishSession("overlay-1", true);
+  assert.equal(res.inserted, true);
+  assert.equal(res.method, "clipboard_paste");
+  assert.deepEqual(events, ["activate:5555", "paste:Je serai là.", "validate"]);
+  manager.dispose();
+});
+
+test("_maybeFallbackPaste never pastes when fallbackAllowed is false", async () => {
+  let pasted = false;
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "finish") {
+      return {
+        ok: true,
+        text: "Secret",
+        inserted: false,
+        fallbackAllowed: false,
+        reason: "target_changed",
+        targetPid: 5555,
+        detectedLanguage: "en",
+        uncertain: false,
+        canRetry: false,
+        candidates: ["en"],
+      };
+    }
+    if (msg.cmd === "discard") return { ok: true };
+    return { ok: true };
+  });
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    clipboardManager: {
+      pasteText: async () => {
+        pasted = true;
+        return { pasted: true };
+      },
+    },
+    textEditMonitor: {
+      lastTargetPid: 5555,
+      activatePid: async () => true,
+    },
+    ownPid: 9999,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("blocked-1", "en");
+  const res = await manager.finishSession("blocked-1", true);
+  assert.equal(pasted, false);
+  assert.equal(res.inserted, false);
+  assert.equal(res.reason, "target_changed");
+  manager.dispose();
+});
+
+test("_maybeFallbackPaste hides and showInactive()s a focused mainWindow when activatePid fails", async () => {
+  const events = [];
+  const { spawnProcess } = createFakeSpawn((msg) => {
+    if (msg.cmd === "start") return { ok: true, warm: true, loadMs: 0 };
+    if (msg.cmd === "finish") {
+      return {
+        ok: true,
+        text: "Hello overlay.",
+        inserted: false,
+        fallbackAllowed: true,
+        reason: "overlay_focused",
+        targetPid: 5555,
+        detectedLanguage: "en",
+        uncertain: false,
+        canRetry: false,
+        candidates: ["en"],
+      };
+    }
+    if (msg.cmd === "validate") return { ok: true };
+    if (msg.cmd === "discard") return { ok: true };
+    return { ok: true };
+  });
+  const windows = {
+    mainWindow: {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      hide: () => events.push("hide"),
+      showInactive: () => events.push("showInactive"),
+    },
+  };
+  const manager = new TinyASRManager({
+    binary: "/bin/tinyasr-helper",
+    directory: "/tmp/tinyasr",
+    spawnProcess,
+    windows,
+    textEditMonitor: {
+      lastTargetPid: 5555,
+      activatePid: async () => {
+        events.push("activateFailed");
+        return false;
+      },
+    },
+    clipboardManager: {
+      pasteText: async (_text, opts) => {
+        events.push("paste");
+        assert.equal(await opts.validateTarget(), true);
+        return { pasted: true };
+      },
+    },
+    ownPid: 9999,
+    idleUnloadMs: 0,
+  });
+
+  await manager.startSession("overlay-hide", "en");
+  const res = await manager.finishSession("overlay-hide", true);
+  assert.equal(res.inserted, true);
+  assert.deepEqual(events, ["activateFailed", "hide", "showInactive", "paste"]);
+  manager.dispose();
+});

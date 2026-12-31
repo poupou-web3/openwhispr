@@ -198,6 +198,9 @@ class TinyASRManager {
     spawnProcess = spawn,
     clipboardManager = null,
     getDictionary = null,
+    textEditMonitor = null,
+    windows = null,
+    ownPid = process.pid,
     idleUnloadMs = IDLE_UNLOAD_MS,
   }) {
     this.binary = binary;
@@ -205,6 +208,9 @@ class TinyASRManager {
     this.spawnProcess = spawnProcess;
     this.clipboardManager = clipboardManager;
     this.getDictionary = getDictionary;
+    this.textEditMonitor = textEditMonitor;
+    this.windows = windows;
+    this.ownPid = ownPid;
     this.idleUnloadMs = idleUnloadMs;
 
     this.child = null;
@@ -565,6 +571,8 @@ class TinyASRManager {
           language,
           vocabulary,
           retainForRetry,
+          ownPid: this.ownPid,
+          fallbackTargetPid: this.textEditMonitor?.lastTargetPid || null,
         },
         30_000
       );
@@ -622,6 +630,23 @@ class TinyASRManager {
     if (!result || result.inserted || !result.fallbackAllowed || !result.text) return result;
     if (!this.clipboardManager?.pasteText) return result;
     try {
+      if (process.platform === "darwin") {
+        const mainWindow = this.windows?.mainWindow;
+        const hideFocusedOverlay = async () => {
+          if (mainWindow && !mainWindow.isDestroyed?.() && mainWindow.isFocused?.()) {
+            mainWindow.hide();
+            await new Promise((resolve) => setTimeout(resolve, 120));
+            mainWindow.showInactive();
+          }
+        };
+        const targetPid = result.targetPid || this.textEditMonitor?.lastTargetPid || null;
+        if (targetPid && targetPid !== this.ownPid && this.textEditMonitor?.activatePid) {
+          const activated = await this.textEditMonitor.activatePid(targetPid).catch(() => false);
+          if (!activated) await hideFocusedOverlay();
+        } else {
+          await hideFocusedOverlay();
+        }
+      }
       const pasteResult = await this.clipboardManager.pasteText(result.text, {
         restoreClipboard: true,
         transientTranscript: true,
@@ -790,6 +815,8 @@ function registerTinyASR({
   clipboardManager = null,
   powerMonitor = null,
   databaseManager = null,
+  textEditMonitor = null,
+  ownPid = process.pid,
 }) {
   const binary = path.join(
     app.isPackaged ? process.resourcesPath : path.join(__dirname, "../../resources"),
@@ -805,6 +832,9 @@ function registerTinyASR({
     directory,
     clipboardManager,
     getDictionary: databaseManager ? () => databaseManager.getDictionary() : null,
+    windows,
+    textEditMonitor,
+    ownPid,
   });
 
   ipcMain.handle("tinyasr-manage", async (event, action, language) => {
