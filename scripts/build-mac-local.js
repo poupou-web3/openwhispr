@@ -4,9 +4,19 @@
 // Signs the bundle inside-out with a local code-signing cert ("OpenWhispr Local Dev"
 // or LOCAL_MAC_SIGN_IDENTITY) when available, otherwise ad-hoc ("-"), so macOS TCC
 // binds Accessibility permissions to com.gizmolabs.openwhispr instead of raw Electron.
+//
+// Options:
+//   --compile-only            Compile Apple Silicon native helpers only.
+//   --install                 Install the signed bundle into --dest (default /Applications)
+//                             and remove the duplicate dist/mac-arm64/OpenWhispr.app copy.
+//   --install-only            Skip building/signing and install the existing dist bundle.
+//   --dest <dir>              Destination directory for --install/--install-only (or --dest=<dir>).
+//   --open                    Launch the installed or built app bundle when finished.
+//   --no-reset-accessibility  Skip resetting stale TCC Accessibility entries on ad-hoc installs.
 
 const { execFileSync, spawnSync } = require("child_process");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const projectRoot = path.resolve(__dirname, "..");
@@ -16,6 +26,7 @@ const appBundlePath = path.join(projectRoot, "dist", "mac-arm64", "OpenWhispr.ap
 const binDir = path.join(appBundlePath, "Contents", "Resources", "bin");
 const expectedBundleId = "com.gizmolabs.openwhispr";
 const DEFAULT_LOCAL_CERT_NAME = "OpenWhispr Local Dev";
+const DEFAULT_INSTALL_DIR = "/Applications";
 const MACH_O_MAGICS = new Set([
   0xfeedface, // MH_MAGIC (32-bit BE)
   0xcefaedfe, // MH_CIGAM (32-bit LE)
@@ -63,6 +74,64 @@ function run(command, args, extraEnv = {}) {
   });
 }
 
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function parseArgs(argv) {
+  const options = {
+    compileOnly: false,
+    install: false,
+    installOnly: false,
+    destDir: DEFAULT_INSTALL_DIR,
+    open: false,
+    resetAccessibility: true,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--compile-only") {
+      options.compileOnly = true;
+    } else if (arg === "--install") {
+      options.install = true;
+    } else if (arg === "--install-only") {
+      options.installOnly = true;
+      options.install = true;
+    } else if (arg === "--open") {
+      options.open = true;
+    } else if (arg === "--no-reset-accessibility") {
+      options.resetAccessibility = false;
+    } else if (arg === "--dest") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        console.error("[build-mac-local] --dest requires a directory path.");
+        process.exit(1);
+      }
+      options.destDir = next;
+      i++;
+    } else if (arg.startsWith("--dest=")) {
+      const value = arg.slice("--dest=".length);
+      if (!value) {
+        console.error("[build-mac-local] --dest requires a non-empty directory path.");
+        process.exit(1);
+      }
+      options.destDir = value;
+    } else {
+      console.error(`[build-mac-local] Unknown argument: ${arg}`);
+      process.exit(1);
+    }
+  }
+
+  if (options.compileOnly && (options.install || options.installOnly || options.open)) {
+    console.error(
+      "[build-mac-local] --compile-only cannot be combined with --install, --install-only, or --open."
+    );
+    process.exit(1);
+  }
+
+  return options;
+}
+
 function runWithRetry(command, args, attempts = 3) {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
@@ -74,7 +143,7 @@ function runWithRetry(command, args, attempts = 3) {
       console.warn(
         `[build-mac-local] Attempt ${attempt}/${attempts} failed for ${command} ${args.join(" ")}; retrying in ${delayMs}ms...`
       );
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+      sleepMs(delayMs);
     }
   }
 }
@@ -214,8 +283,15 @@ function signAppBundle(appPath, identity, entitlements) {
   }
   codesignItem(appPath, { withEntitlements: true });
 
-  execFileSync("codesign", ["--verify", "--deep", "--strict", appPath], { stdio: "inherit" });
-  const inspect = spawnSync("codesign", ["-dvv", appPath], { encoding: "utf8" });
+  verifyAppSignature(appPath);
+  console.log(
+    `[build-mac-local] Verified signature: Identifier=${expectedBundleId}, bound Info.plist, sealed resources.`
+  );
+}
+
+function verifyAppSignature(targetPath) {
+  execFileSync("codesign", ["--verify", "--deep", "--strict", targetPath], { stdio: "inherit" });
+  const inspect = spawnSync("codesign", ["-dvv", targetPath], { encoding: "utf8" });
   const details = `${inspect.stdout || ""}${inspect.stderr || ""}`;
   if (inspect.status !== 0) {
     throw new Error(`codesign -dvv failed:\n${details}`);
@@ -229,7 +305,84 @@ function signAppBundle(appPath, identity, entitlements) {
   if (details.includes("Sealed Resources=none")) {
     throw new Error(`Expected sealed resources in signature, got:\n${details}`);
   }
-  console.log(`[build-mac-local] Verified signature: Identifier=${expectedBundleId}, bound Info.plist, sealed resources.`);
+  return {
+    isAdHoc: details.includes("Signature=adhoc"),
+    details,
+  };
+}
+
+function isProcessRunning() {
+  const check = spawnSync("pgrep", ["-x", "OpenWhispr"], { stdio: "ignore" });
+  return check.status === 0;
+}
+
+function quitRunningApp() {
+  if (!isProcessRunning()) return;
+  console.log("[build-mac-local] Quitting running OpenWhispr...");
+  spawnSync("osascript", ["-e", `tell application id "${expectedBundleId}" to quit`], {
+    stdio: "ignore",
+  });
+  for (let i = 0; i < 10; i++) {
+    sleepMs(200);
+    if (!isProcessRunning()) return;
+  }
+  spawnSync("pkill", ["-x", "OpenWhispr"], { stdio: "ignore" });
+  sleepMs(300);
+}
+
+function installAppBundle(srcAppPath, destDir, { isAdHoc, resetAccessibility }) {
+  const resolvedDestDir = path.resolve(destDir);
+  const destAppPath = path.join(resolvedDestDir, path.basename(srcAppPath));
+  const isSamePath = path.resolve(destAppPath) === path.resolve(srcAppPath);
+  const isApplicationsInstall =
+    resolvedDestDir === "/Applications" ||
+    resolvedDestDir === path.join(os.homedir(), "Applications");
+
+  if (isApplicationsInstall) {
+    quitRunningApp();
+  }
+
+  try {
+    fs.mkdirSync(resolvedDestDir, { recursive: true });
+    if (!isSamePath) {
+      fs.rmSync(destAppPath, { recursive: true, force: true });
+      execFileSync("ditto", [srcAppPath, destAppPath], { stdio: "inherit" });
+      spawnSync("xattr", ["-dr", "com.apple.quarantine", destAppPath], { stdio: "ignore" });
+    }
+  } catch (err) {
+    console.error(
+      `[build-mac-local] Failed to install app bundle to ${destAppPath}: ${err.message}`
+    );
+    console.error(
+      `[build-mac-local] The built bundle is still intact at ${srcAppPath}. You can retry with --dest "$HOME/Applications" or run: sudo ditto "${srcAppPath}" "${destAppPath}"`
+    );
+    process.exit(1);
+  }
+
+  const sigInfo = verifyAppSignature(destAppPath);
+  if (!isSamePath) {
+    fs.rmSync(srcAppPath, { recursive: true, force: true });
+  }
+
+  const adHoc = isAdHoc ?? sigInfo.isAdHoc;
+  if (isApplicationsInstall && adHoc && resetAccessibility) {
+    console.log(
+      `[build-mac-local] Resetting stale Accessibility entry for ${expectedBundleId} (ad-hoc signature changed)...`
+    );
+    try {
+      spawnSync("tccutil", ["reset", "Accessibility", expectedBundleId], { stdio: "inherit" });
+    } catch {
+      // Best-effort only.
+    }
+    console.log(
+      `[build-mac-local] Re-enable ${destAppPath} in System Settings → Privacy & Security → Accessibility when prompted.`
+    );
+    console.log(
+      `[build-mac-local] Tip: create a self-signed "${DEFAULT_LOCAL_CERT_NAME}" code-signing certificate in Keychain Access to keep Accessibility permission across rebuilds.`
+    );
+  }
+
+  return destAppPath;
 }
 
 if (process.platform !== "darwin" || process.arch !== "arm64") {
@@ -239,57 +392,90 @@ if (process.platform !== "darwin" || process.arch !== "arm64") {
   process.exit(1);
 }
 
-const compileOnly = process.argv.includes("--compile-only");
+const options = parseArgs(process.argv.slice(2));
+let finalAppPath = appBundlePath;
 
-for (const script of MAC_COMPILE_SCRIPTS) {
-  console.log(`[build-mac-local] npm run ${script}`);
-  run("npm", ["run", script]);
-}
-
-if (compileOnly) {
-  console.log("[build-mac-local] Apple Silicon native helpers compiled.");
-  process.exit(0);
-}
-
-for (const script of MAC_DOWNLOAD_SCRIPTS) {
-  console.log(`[build-mac-local] npm run ${script}`);
-  runWithRetry("npm", ["run", script]);
-}
-
-console.log("[build-mac-local] npm run build:renderer");
-run("npm", ["run", "build:renderer"]);
-
-const builderArgs = [
-  "electron-builder",
-  "--mac",
-  "--arm64",
-  "--dir",
-  "-c.mac.identity=null",
-  "-c.mac.notarize=false",
-];
-
-if (!fs.existsSync(assetsCarPath)) {
-  console.warn(
-    "[build-mac-local] src/assets/Assets.car not found (full Xcode actool unavailable); using icon.icns fallback."
-  );
-  builderArgs.push("-c.mac.extraResources=[]");
-}
-
-console.log(`[build-mac-local] npx ${builderArgs.join(" ")}`);
-run("npx", builderArgs, { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
-
-for (const relPath of REQUIRED_PACKAGED_BINARIES) {
-  const fullPath = path.join(binDir, relPath);
-  if (!fs.existsSync(fullPath)) {
-    console.error(`[build-mac-local] Missing packaged helper: ${fullPath}`);
+if (options.installOnly) {
+  if (!fs.existsSync(appBundlePath)) {
+    console.error(
+      `[build-mac-local] Missing built app bundle at ${appBundlePath}. Run "npm run build:mac:local" or "npm run install:mac:local" first.`
+    );
     process.exit(1);
+  }
+  const { isAdHoc } = verifyAppSignature(appBundlePath);
+  finalAppPath = installAppBundle(appBundlePath, options.destDir, {
+    isAdHoc,
+    resetAccessibility: options.resetAccessibility,
+  });
+  console.log(`[build-mac-local] Installed to: ${finalAppPath}`);
+  console.log(`[build-mac-local] Launch with: open "${finalAppPath}"`);
+} else {
+  for (const script of MAC_COMPILE_SCRIPTS) {
+    console.log(`[build-mac-local] npm run ${script}`);
+    run("npm", ["run", script]);
+  }
+
+  if (options.compileOnly) {
+    console.log("[build-mac-local] Apple Silicon native helpers compiled.");
+    process.exit(0);
+  }
+
+  for (const script of MAC_DOWNLOAD_SCRIPTS) {
+    console.log(`[build-mac-local] npm run ${script}`);
+    runWithRetry("npm", ["run", script]);
+  }
+
+  console.log("[build-mac-local] npm run build:renderer");
+  run("npm", ["run", "build:renderer"]);
+
+  const builderArgs = [
+    "electron-builder",
+    "--mac",
+    "--arm64",
+    "--dir",
+    "-c.mac.identity=null",
+    "-c.mac.notarize=false",
+  ];
+
+  if (!fs.existsSync(assetsCarPath)) {
+    console.warn(
+      "[build-mac-local] src/assets/Assets.car not found (full Xcode actool unavailable); using icon.icns fallback."
+    );
+    builderArgs.push("-c.mac.extraResources=[]");
+  }
+
+  console.log(`[build-mac-local] npx ${builderArgs.join(" ")}`);
+  run("npx", builderArgs, { CSC_IDENTITY_AUTO_DISCOVERY: "false" });
+
+  for (const relPath of REQUIRED_PACKAGED_BINARIES) {
+    const fullPath = path.join(binDir, relPath);
+    if (!fs.existsSync(fullPath)) {
+      console.error(`[build-mac-local] Missing packaged helper: ${fullPath}`);
+      process.exit(1);
+    }
+  }
+
+  const signingIdentity = resolveSigningIdentity();
+  signAppBundle(appBundlePath, signingIdentity, entitlementsPath);
+
+  if (options.install) {
+    finalAppPath = installAppBundle(appBundlePath, options.destDir, {
+      isAdHoc: signingIdentity === "-",
+      resetAccessibility: options.resetAccessibility,
+    });
+    console.log(
+      `[build-mac-local] Installed locally signed Apple Silicon app (${signingIdentity === "-" ? "ad-hoc" : signingIdentity}) to: ${finalAppPath}`
+    );
+    console.log(`[build-mac-local] Launch with: open "${finalAppPath}"`);
+  } else {
+    console.log(
+      `[build-mac-local] Built locally signed Apple Silicon app (${signingIdentity === "-" ? "ad-hoc" : signingIdentity}): ${appBundlePath}`
+    );
+    console.log("[build-mac-local] Install to /Applications with: npm run install:mac:local");
+    console.log("[build-mac-local] Launch with: open dist/mac-arm64/OpenWhispr.app");
   }
 }
 
-const signingIdentity = resolveSigningIdentity();
-signAppBundle(appBundlePath, signingIdentity, entitlementsPath);
-
-console.log(
-  `[build-mac-local] Built locally signed Apple Silicon app (${signingIdentity === "-" ? "ad-hoc" : signingIdentity}): ${appBundlePath}`
-);
-console.log("[build-mac-local] Launch with: open dist/mac-arm64/OpenWhispr.app");
+if (options.open) {
+  execFileSync("open", [finalAppPath], { stdio: "inherit" });
+}

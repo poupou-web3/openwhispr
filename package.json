@@ -49,6 +49,7 @@
     "build:mac": "npm run build:renderer && electron-builder --mac",
     "build:mac:arm64": "npm run build:renderer && electron-builder --mac --arm64",
     "build:mac:local": "node scripts/build-mac-local.js",
+    "install:mac:local": "node scripts/build-mac-local.js --install",
     "build:mac:x64": "npm run build:renderer && electron-builder --mac --x64",
     "prebuild:win": "npm run compile:native && npm run download:whisper-cpp && npm run download:llama-server && npm run download:sherpa-onnx && npm run download:yt-dlp && npm run download:qdrant && npm run download:meeting-aec-helper && npm run download:whisper-vad-model && npm run download:diarization-models -- --output-dir resources/bin/diarization-models && npm run download:windows-fast-paste && npm run download:windows-key-listener && npm run download:windows-mic-listener && npm run download:windows-system-audio-helper && npm run download:windows-meeting-chat && npm run download:windows-app-launcher && npm run download:windows-desktop-agent && npm run download:brand-fonts",
     "build:win": "npm run build:renderer && electron-builder --win",
